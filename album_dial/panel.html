@@ -1,0 +1,351 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Albums</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap">
+<style>
+/* Layout: one phone-width column (the HA sidebar page), list views over a fixed tab bar; sheets slide up for edits. */
+:root{
+  --bg:#F4F1EC; --panel:#FFFFFF; --panel2:#ECE7DF; --line:#DDD6CB; --ink:#1E1B17; --muted:#6B6359; --faint:#9A9186;
+  --accent:#B86A1E; --accent-ink:#FFFFFF; --accent-soft:rgba(184,106,30,.12); --ok:#2F7A4B; --warn:#A35B00;
+  --scrim:rgba(20,16,12,.45);
+  --serif:"Instrument Serif",Georgia,"Times New Roman",serif;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0F0E0C; --panel:#181614; --panel2:#211E1A; --line:#2E2A24; --ink:#EFEAE1; --muted:#A39B90; --faint:#6F685F;
+  --accent:#E8A65C; --accent-ink:#1A140C; --accent-soft:rgba(232,166,92,.14); --ok:#6CC28C; --warn:#E8B25C;
+  --scrim:rgba(0,0,0,.6); color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#0F0E0C; --panel:#181614; --panel2:#211E1A; --line:#2E2A24; --ink:#EFEAE1; --muted:#A39B90; --faint:#6F685F;
+  --accent:#E8A65C; --accent-ink:#1A140C; --accent-soft:rgba(232,166,92,.14); --ok:#6CC28C; --warn:#E8B25C;
+  --scrim:rgba(0,0,0,.6); color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:560px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:14px 110px}
+.note{font-size:12.5px;color:var(--muted);border:1px dashed var(--line);border-radius:10px;padding:8px 11px;margin-bottom:14px}
+.note b{color:var(--ink);font-weight:500}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:14px}
+h1{font-family:var(--serif);font-weight:400;font-size:40px;line-height:1;margin:0;letter-spacing:-.01em;text-wrap:balance}
+h1 em{color:var(--accent)}
+.sync{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);white-space:nowrap;padding:5px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.dot.pending{background:var(--warn)}
+.toolbar{display:flex;gap:8px;margin-bottom:12px}
+.search{flex:1;min-width:0;height:42px;border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:0 12px}
+.btn{height:42px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.btn.ghost{background:transparent}
+.btn.danger{color:#C2412D}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin-bottom:12px;scrollbar-width:none}
+.chip{flex:none;height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font-size:13px;color:var(--muted)}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:360px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.alb{border:0;background:none;padding:0;text-align:left;display:flex;flex-direction:column;gap:6px;min-width:0}
+.cov{position:relative;width:100%;aspect-ratio:1;max-width:100%;border-radius:8px;overflow:hidden;box-shadow:0 1px 0 rgba(0,0,0,.06),0 6px 14px rgba(0,0,0,.12)}
+.cov svg{display:block;width:100%;height:100%}
+.badge{position:absolute;right:5px;bottom:5px;width:22px;height:22px;border-radius:50%;background:rgba(10,10,10,.6);display:flex;align-items:center;justify-content:center;color:#fff}
+.badge svg{width:13px;height:13px}
+.alb b{font-weight:500;font-size:13px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alb span{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:-4px}
+.list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:12px 14px;border:0;border-top:1px solid var(--line);background:none;text-align:left;width:100%;min-width:0}
+.row:first-child{border-top:0}
+.row .t{flex:1;min-width:0;display:flex;flex-direction:column}
+.row .t b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .t span{font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mini{width:44px;height:44px;flex:none;border-radius:6px;overflow:hidden}
+.mini svg{display:block;width:100%;height:100%}
+.stack{width:52px;height:44px;flex:none;position:relative}
+.stack .mini{position:absolute;width:36px;height:36px;top:4px;box-shadow:0 2px 6px rgba(0,0,0,.25)}
+.uid{font-family:var(--mono);font-size:12.5px;font-variant-numeric:tabular-nums}
+.pill{font-size:11.5px;padding:3px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);white-space:nowrap;font-weight:500}
+.pill.muted{background:var(--panel2);color:var(--muted)}
+.sec{font-size:11px;font-family:var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:22px 2px 8px}
+.alert{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:14px;background:var(--accent-soft);border:1px solid var(--accent);margin-bottom:6px}
+.alert .t{flex:1;min-width:0}
+.alert b{display:block;font-weight:600}
+.alert span{font-size:13px;color:var(--muted)}
+.empty{padding:22px 14px;text-align:center;color:var(--muted);font-size:13.5px}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);display:flex;justify-content:center;padding-bottom:env(safe-area-inset-bottom,0px);padding-left:max(0px,env(safe-area-inset-left,0px));padding-right:max(0px,env(safe-area-inset-right,0px));z-index:5}
+nav .in{display:flex;width:100%;max-width:560px}
+nav button{position:relative;flex:1;border:0;background:none;padding:10px 0 12px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;color:var(--muted)}
+nav button svg{width:22px;height:22px}
+nav button[aria-current="page"]{color:var(--accent)}
+/* sheets */
+.scrim{position:fixed;inset:0;background:var(--scrim);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet{width:100%;max-width:560px;max-height:88vh;overflow:auto;background:var(--panel);border-radius:18px 18px 0 0;padding:10px max(18px,env(safe-area-inset-right,0px)) calc(20px + env(safe-area-inset-bottom,0px)) max(18px,env(safe-area-inset-left,0px));animation:up .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes up{from{transform:translateY(30px);opacity:.6}}
+@media (prefers-reduced-motion:reduce){.sheet{animation:none}}
+.grab{width:40px;height:4px;border-radius:4px;background:var(--line);margin:0 auto 12px}
+.sheet h2{font-family:var(--serif);font-weight:400;font-size:28px;line-height:1.05;margin:0 0 4px;text-wrap:balance}
+.sheet .sub{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+.hero{display:flex;gap:14px;align-items:center;margin-bottom:14px}
+.hero .cov{width:96px;flex:none}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field label{font-size:12.5px;color:var(--muted)}
+.field input,.field select{height:44px;border:1px solid var(--line);border-radius:11px;background:var(--bg);padding:0 12px;width:100%;min-width:0}
+.two{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:10px}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opt{height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);font-size:13px}
+.opt[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.acts{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+.acts .btn{flex:1}
+.or{display:flex;align-items:center;gap:10px;color:var(--faint);font-size:12px;margin:12px 0}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+.picker{max-height:42vh;overflow:auto}
+.toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:999px;font-size:13.5px;z-index:30;white-space:nowrap;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis}
+.radio{width:20px;height:20px;border-radius:50%;border:2px solid var(--line);flex:none}
+.radio.on{border-color:var(--accent);background:radial-gradient(circle,var(--accent) 45%,transparent 50%)}
+.hint{font-size:12.5px;color:var(--muted);margin-top:6px}
+.cov img{display:block;width:100%;height:100%;object-fit:cover}
+.mini img{display:block;width:100%;height:100%;object-fit:cover}
+.warnpill{background:rgba(194,65,45,.12);color:#C2412D}
+.field textarea{border:1px solid var(--line);border-radius:11px;background:var(--bg);padding:10px 12px;width:100%;min-height:80px;font:inherit}
+.linkrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+.linkrow .btn{flex:1}
+.hidden{display:none}
+</style></head><body>
+
+<div class="wrap">
+  <header>
+    <h1 id="title">Albums</h1>
+    <span class="sync" id="sync"><span class="dot pending" id="syncDot"></span><span id="syncText">Loading</span></span>
+  </header>
+  <main id="view"><div class="empty">Loading the library…</div></main>
+</div>
+
+<nav aria-label="Sections"><div class="in">
+  <button data-tab="albums" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>Albums</button>
+  <button data-tab="sets"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="7" y="3.5" width="13.5" height="13.5" rx="2"/><path d="M4 7v12.5a.5.5 0 0 0 .5.5H17"/></svg>Sets</button>
+  <button data-tab="cards"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M9 10a3 3 0 0 1 0 4M12 8.5a5.5 5.5 0 0 1 0 7"/></svg>Cards<span id="newDot" class="hidden" style="position:absolute;margin-left:22px;width:8px;height:8px;border-radius:50%;background:var(--accent)"></span></button>
+</div></nav>
+
+<div id="sheetHost"></div>
+<div id="toastHost"></div>
+<input type="file" id="csvFile" accept=".csv,text/csv" class="hidden">
+<input type="file" id="picFile" accept="image/*" class="hidden">
+
+<script>
+"use strict";
+const NFC='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 8.5a5 5 0 0 1 0 7"/><path d="M11 6a8.5 8.5 0 0 1 0 12"/><path d="M15 3.5a12 12 0 0 1 0 17"/></svg>';
+let L={rev:0,albums:[],sets:[],cards:[],unknown:[],dial:{rev:0,at:0}};
+let tab='albums', setFilter='', query='', sheetOpen=false;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const album=id=>L.albums.find(a=>a.id===id), set=id=>L.sets.find(s=>s.id===id);
+const setsOf=id=>L.sets.filter(s=>s.albums.includes(id)).map(s=>s.id);
+const ago=t=>{const s=Math.max(0,Date.now()/1000-t);return s<60?'just now':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago';};
+
+async function api(path,opts={}){
+  const o={method:opts.method||'GET',headers:{}};
+  if(opts.json!==undefined){o.body=JSON.stringify(opts.json);o.headers['Content-Type']='application/json';}
+  else if(opts.body!==undefined){o.body=opts.body;if(opts.type)o.headers['Content-Type']=opts.type;}
+  let r;
+  try{ r=await fetch(path,o); }catch(e){ throw new Error("Couldn't reach Home Assistant."); }
+  let data=null; try{ data=await r.json(); }catch(e){}
+  if(!r.ok) throw new Error((data&&data.error)||('Something went wrong ('+r.status+').'));
+  return data;
+}
+async function refresh(){ try{ L=await api('api/library'); syncUI(); if(!sheetOpen) render(); }catch(e){ toast(e.message); } }
+
+function fake(a){
+  let h=0; for(const ch of (a.title||'')+(a.artist||'')) h=(h*31+ch.charCodeAt(0))>>>0;
+  const hue=h%360, h2=(hue+40+(h>>8)%120)%360, bg=`hsl(${hue} 35% 24%)`, fg=`hsl(${h2} 60% 60%)`;
+  return `<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="${bg}"/><circle cx="50" cy="54" r="24" fill="${fg}"/><circle cx="50" cy="54" r="5" fill="${bg}"/><text x="8" y="16" font-family="IBM Plex Sans,sans-serif" font-size="7.5" fill="#fff" opacity=".85">${esc((a.artist||'').toUpperCase().slice(0,20))}</text></svg>`;
+}
+const cover=a=>a&&a.cover?`<img src="cover/${a.id}.jpg?c=${a.cover}" alt="" loading="lazy">`:fake(a||{});
+const cardFor=id=>L.cards.find(c=>c.kind==='album'&&c.to===id);
+function target(c){ if(c.kind==='album'){const a=album(c.to);return a?a.title:'Removed album';} const s=set(c.to);return s?'Set: '+s.name:'Removed set'; }
+
+function toast(t){ $('toastHost').innerHTML=`<div class="toast" role="status">${esc(t)}</div>`; clearTimeout(toast.t); toast.t=setTimeout(()=>$('toastHost').innerHTML='',2600); }
+function syncUI(){
+  const d=L.dial||{}; let cls='dot', txt;
+  if(!d.at){cls+=' pending';txt="Dial hasn't checked in";}
+  else if(d.rev===L.rev){txt='Dial up to date';}
+  else {cls+=' pending';txt='Dial picks this up next';}
+  $('syncDot').className=cls; $('syncText').textContent=txt;
+  $('newDot').classList.toggle('hidden',!L.unknown.length);
+}
+async function change(promise,msg){ try{ const r=await promise; await refresh(); if(msg) toast(typeof msg==='function'?msg(r):msg); return r; }catch(e){ toast(e.message); throw e; } }
+
+function setTab(t){ tab=t; document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===t?'page':'false')); $('title').textContent={albums:'Albums',sets:'Sets',cards:'Cards'}[t]; render(); window.scrollTo(0,0); }
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+
+function render(){ $('view').innerHTML = tab==='albums'?albumsView():tab==='sets'?setsView():cardsView(); wire(); }
+
+function albumsView(){
+  const q=query.trim().toLowerCase(); const fs=set(setFilter);
+  const list=L.albums.filter(a=>(!fs||fs.albums.includes(a.id))&&(!q||(a.title+' '+a.artist).toLowerCase().includes(q)));
+  return `<div class="toolbar"><input class="search" id="q" type="search" placeholder="Search ${L.albums.length} albums" value="${esc(query)}" aria-label="Search albums"><button class="btn primary" id="addBtn">+ Add</button></div>
+  ${L.sets.length?`<div class="chips" role="group" aria-label="Filter by set"><button class="chip" data-f="" aria-pressed="${!fs}">All</button>${L.sets.map(s=>`<button class="chip" data-f="${s.id}" aria-pressed="${setFilter===s.id}">${esc(s.name)}</button>`).join('')}</div>`:''}
+  ${list.length?`<div class="grid">${list.map(a=>`<button class="alb" data-a="${a.id}"><span class="cov">${cover(a)}${cardFor(a.id)?`<span class="badge" title="Has a card">${NFC}</span>`:''}</span><b>${esc(a.title)}</b><span>${esc(a.artist)}${a.uri?'':' · no link'}</span></button>`).join('')}</div>`
+   :`<div class="empty">${L.albums.length?'No albums match.':'No albums yet. Tap + Add, or bring in a spreadsheet below.'}</div>`}
+  <div class="linkrow"><button class="btn ghost" id="impBtn">Import a CSV</button><a class="btn ghost" href="api/export.csv" download>Export CSV</a></div>
+  <p class="hint">A CSV with Artist, Album, Year, Album URI and Set columns adds those albums and sets.</p>`;
+}
+function setsView(){
+  return `<div class="toolbar"><button class="btn primary" id="newSet" style="flex:1">+ New set</button></div>
+  ${L.sets.length?`<div class="list">${L.sets.map(s=>{const al=s.albums.map(album).filter(Boolean);return `<button class="row" data-s="${s.id}"><span class="stack">${al.slice(0,3).map((a,i)=>`<span class="mini" style="left:${i*8}px">${cover(a)}</span>`).join('')}</span><span class="t"><b>${esc(s.name)}</b><span>${al.length} album${al.length===1?'':'s'}</span></span>${s.dial?'<span class="pill">On the Dial</span>':'<span class="pill muted">Hidden</span>'}</button>`}).join('')}</div>`:'<div class="empty">No sets yet.</div>'}
+  <p class="hint">Turn the Dial's knob through a set's albums, or link a card to a set to switch to it. Albums without a Spotify link stay off the Dial.</p>`;
+}
+function cardsView(){
+  return `${L.unknown.map(u=>`<div class="alert"><span class="t"><b>New card tapped on the Dial</b><span><span class="uid">${esc(u.uid)}</span> · ${ago(u.at)}</span></span><button class="btn primary" data-new="${esc(u.uid)}">Link it</button></div>`).join('')}
+  <div class="sec">Linked cards · ${L.cards.length}</div>
+  <div class="list">${L.cards.length?L.cards.map((c,i)=>{const a=c.kind==='album'?album(c.to):null;const s=c.kind==='set'?set(c.to):null;const art=a?`<span class="mini">${cover(a)}</span>`:`<span class="stack">${(s?s.albums.map(album).filter(Boolean):[]).slice(0,3).map((x,j)=>`<span class="mini" style="left:${j*8}px">${cover(x)}</span>`).join('')}</span>`;return `<button class="row" data-c="${i}">${art}<span class="t"><b>${esc(target(c))}</b><span class="uid">${esc(c.uid)}</span></span><span class="pill muted">${c.seen?ago(c.seen):'not tapped yet'}</span></button>`}).join(''):'<div class="empty">No cards yet. Tap a blank card on the Dial.</div>'}</div>
+  <div class="linkrow"><button class="btn ghost" id="byNum">Add a card by its number</button></div>
+  <p class="hint">Tap a blank card on the Dial and it shows up here to link. Pairing on the Dial itself still works and shows up in this list.</p>`;
+}
+
+function wire(){
+  const q=$('q'); if(q){ q.oninput=()=>{query=q.value; const pos=q.selectionStart; render(); const n=$('q'); n.focus(); n.setSelectionRange(pos,pos);}; }
+  document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{setFilter=b.dataset.f;render();});
+  document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>albumSheet(b.dataset.a));
+  document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>setSheet(b.dataset.s));
+  document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const c=L.cards[+b.dataset.c]; if(c) linkSheet(c.uid,c);});
+  document.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>linkSheet(b.dataset.new,null));
+  if($('addBtn')) $('addBtn').onclick=addSheet;
+  if($('newSet')) $('newSet').onclick=()=>setSheet('');
+  if($('byNum')) $('byNum').onclick=numberSheet;
+  if($('impBtn')) $('impBtn').onclick=()=>$('csvFile').click();
+}
+$('csvFile').onchange=async()=>{ const f=$('csvFile').files[0]; $('csvFile').value=''; if(!f) return;
+  const text=await f.text();
+  change(api('api/import',{method:'POST',body:text,type:'text/csv'}),r=>`Added ${r.added} album${r.added===1?'':'s'}${r.skipped?`, ${r.skipped} already here`:''}`).catch(()=>{});
+};
+
+function openSheet(html,after){
+  sheetOpen=true;
+  $('sheetHost').innerHTML=`<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div></div>`;
+  $('scrim').onclick=e=>{if(e.target.id==='scrim')closeSheet();};
+  document.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeSheet);
+  after&&after();
+}
+function closeSheet(){ sheetOpen=false; $('sheetHost').innerHTML=''; render(); }
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&sheetOpen)closeSheet();});
+
+function setOpts(sel){ return L.sets.length?`<div class="opts">${L.sets.map(s=>`<button class="opt" data-ss="${s.id}" aria-pressed="${sel.includes(s.id)}">${esc(s.name)}</button>`).join('')}</div>`:'<p class="hint" style="margin:0">No sets yet. Make one on the Sets page.</p>'; }
+function wireOpts(sel){ document.querySelectorAll('[data-ss]').forEach(b=>b.onclick=()=>{const id=b.dataset.ss;const i=sel.indexOf(id);i<0?sel.push(id):sel.splice(i,1);b.setAttribute('aria-pressed',i<0);}); }
+function busy(btn,on,label){ if(!btn) return; btn.disabled=on; if(label) btn.textContent=label; }
+
+function albumSheet(id){
+  const a=album(id); if(!a) return; const sel=setsOf(id), c=cardFor(id);
+  openSheet(`<div class="hero"><span class="cov" id="hcov">${cover(a)}</span><div style="min-width:0"><h2>${esc(a.title)}</h2><p class="sub">${esc(a.artist)}${a.year?' · '+a.year:''}</p><button class="btn ghost" id="pic" style="height:34px">Change picture</button></div></div>
+   <div class="two"><div class="field"><label for="et">Album</label><input id="et" value="${esc(a.title)}"></div><div class="field"><label for="ey">Year</label><input id="ey" inputmode="numeric" value="${esc(a.year||'')}"></div></div>
+   <div class="field"><label for="ea">Artist</label><input id="ea" value="${esc(a.artist)}"></div>
+   <div class="field"><label for="eu">Spotify album link</label><input id="eu" value="${esc(a.uri)}" placeholder="open.spotify.com/album/…" autocomplete="off">${a.uri?'':'<p class="hint">The Dial can only play albums with a link.</p>'}</div>
+   <div class="field"><label>Sets</label>${setOpts(sel)}</div>
+   <div class="field"><label>Card</label>${c?`<div class="row" style="border:1px solid var(--line);border-radius:11px"><span class="t"><b>Linked</b><span class="uid">${esc(c.uid)}</span></span><button class="btn ghost" id="unlink">Unlink</button></div>`:`<p class="hint" style="margin:0">No card yet. Tap a blank card on the Dial, then link it on the Cards page.</p>`}</div>
+   <div class="acts"><button class="btn danger" id="del">Remove album</button><button class="btn primary" id="save">Save</button></div>`,()=>{
+    wireOpts(sel);
+    $('pic').onclick=()=>{ $('picFile').onchange=async()=>{ const f=$('picFile').files[0]; $('picFile').value=''; if(!f) return;
+      const fd=new FormData(); fd.append('file',f);
+      try{ await change(api(`api/albums/${id}/cover`,{method:'POST',body:fd}),'Picture changed'); $('hcov').innerHTML=cover(album(id)); }catch(e){} }; $('picFile').click(); };
+    if($('unlink')) $('unlink').onclick=()=>change(api('api/cards/'+encodeURIComponent(c.uid),{method:'DELETE'}),'Card unlinked').then(closeSheet,()=>{});
+    $('del').onclick=()=>{ $('del').textContent='Tap again to remove'; $('del').onclick=()=>change(api('api/albums/'+id,{method:'DELETE'}),'Removed '+a.title).then(closeSheet,()=>{}); };
+    $('save').onclick=()=>{ busy($('save'),true);
+      change(api('api/albums/'+id,{method:'PATCH',json:{title:$('et').value,artist:$('ea').value,year:$('ey').value,uri:$('eu').value,sets:sel}}),'Saved')
+        .then(closeSheet,()=>busy($('save'),false)); };
+  });
+}
+
+function addSheet(){
+  const sel=setFilter?[setFilter]:[];
+  openSheet(`<h2>Add an album</h2><p class="sub">Paste a Spotify album link, or take whatever the Ultra is playing.</p>
+   <button class="btn" id="fromNow" style="width:100%">Use what's playing now</button>
+   <div class="or">or</div>
+   <div class="field"><label for="link">Spotify album link</label><input id="link" placeholder="open.spotify.com/album/…" autocomplete="off"></div>
+   <div id="found"></div>
+   <div class="field"><label>Sets</label>${setOpts(sel)}</div>
+   <div class="acts"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="addOk" disabled>Add album</button></div>`,()=>{
+    wireOpts(sel);
+    let draft=null, seq=0;
+    const show=d=>{ draft=d;
+      $('found').innerHTML=`<div class="hero"><span class="cov" style="width:72px">${d.cover_url?`<img src="${esc(d.cover_url)}" alt="">`:fake(d)}</span><div style="min-width:0;flex:1">
+        <div class="field" style="margin-bottom:6px"><input id="dt" value="${esc(d.title)}" aria-label="Album"></div>
+        <div class="two"><div class="field" style="margin:0"><input id="da" value="${esc(d.artist)}" placeholder="Artist" aria-label="Artist"></div><div class="field" style="margin:0"><input id="dy" value="${esc(d.year||'')}" placeholder="Year" inputmode="numeric" aria-label="Year"></div></div></div></div>
+        ${d.have?'<p class="hint" style="margin-top:-6px">Already in your library.</p>':''}${d.uri?'':'<p class="hint" style="margin-top:-6px">No Spotify link yet, so the Dial won\'t play it until you add one.</p>'}`;
+      $('addOk').disabled=!!d.have; };
+    $('fromNow').onclick=async()=>{ busy($('fromNow'),true,'Asking the Ultra…');
+      try{ const d=await api('api/nowplaying'); d.from_now=true; show(d); $('link').value=''; }catch(e){ toast(e.message); }
+      busy($('fromNow'),false,"Use what's playing now"); };
+    $('link').oninput=()=>{ const v=$('link').value.trim(); const my=++seq;
+      if(!/spotify\.(com|link)|spotify:/.test(v)){ return; }
+      $('found').innerHTML='<p class="hint">Looking it up…</p>';
+      clearTimeout(addSheet.t); addSheet.t=setTimeout(async()=>{
+        try{ const d=await api('api/lookup',{method:'POST',json:{link:v}}); if(my===seq) show(d); }
+        catch(e){ if(my===seq){ $('found').innerHTML=`<p class="hint">${esc(e.message)}</p>`; draft=null; $('addOk').disabled=true; } } },400); };
+    $('addOk').onclick=()=>{ if(!draft) return; busy($('addOk'),true,'Adding…');
+      const body={title:$('dt').value,artist:$('da').value,year:$('dy').value,uri:draft.uri||'',cover_url:draft.cover_url||'',from_now:!!draft.from_now,sets:sel};
+      change(api('api/albums',{method:'POST',json:body}),r=>'Added '+r.album.title)
+        .then(()=>{setFilter='';query='';closeSheet();},()=>busy($('addOk'),false,'Add album')); };
+  });
+}
+
+function setSheet(id){
+  const s=id?set(id):{id:'',name:'',dial:true,sort:'added',albums:[]}; if(!s) return;
+  const inSet=new Set(s.albums);
+  openSheet(`<h2>${id?esc(s.name):'New set'}</h2><p class="sub">${id?'Pick which albums belong here.':'Name it, then pick its albums.'}</p>
+   <div class="field"><label for="sname">Name</label><input id="sname" value="${esc(s.name)}" placeholder="e.g. Sunday dinner" maxlength="40"></div>
+   <button class="row" id="dialT" style="border:1px solid var(--line);border-radius:11px;margin-bottom:12px"><span class="t"><b>Show on the Dial</b><span>Turn the knob to reach this set</span></span><span class="radio ${s.dial?'on':''}" id="dialR"></span></button>
+   <div class="field"><label for="ssort">Order on the Dial</label><select id="ssort">${[['added','As added'],['artist','By artist'],['year','By year'],['title','By title']].map(([v,t])=>`<option value="${v}" ${s.sort===v?'selected':''}>${t}</option>`).join('')}</select></div>
+   <div class="field"><label>Albums · <span id="cnt">${inSet.size}</span></label><input class="search" id="sq" type="search" placeholder="Search albums" style="width:100%;margin-bottom:8px" aria-label="Search albums"><div class="list picker" id="spick"></div></div>
+   <div class="acts">${id?'<button class="btn danger" id="sdel">Delete set</button>':'<button class="btn ghost" data-close>Cancel</button>'}<button class="btn primary" id="ssave">Save</button></div>`,()=>{
+    let dial=s.dial, q='';
+    const draw=()=>{ $('spick').innerHTML=L.albums.filter(a=>!q||(a.title+' '+a.artist).toLowerCase().includes(q)).map(a=>`<button class="row" data-pa="${a.id}"><span class="mini">${cover(a)}</span><span class="t"><b>${esc(a.title)}</b><span>${esc(a.artist)}</span></span><span class="radio ${inSet.has(a.id)?'on':''}"></span></button>`).join('')||'<div class="empty">No albums.</div>';
+      document.querySelectorAll('[data-pa]').forEach(b=>b.onclick=()=>{const aid=b.dataset.pa;inSet.has(aid)?inSet.delete(aid):inSet.add(aid);b.querySelector('.radio').className='radio'+(inSet.has(aid)?' on':'');$('cnt').textContent=inSet.size;}); };
+    draw(); $('sq').oninput=()=>{q=$('sq').value.trim().toLowerCase();draw();};
+    $('dialT').onclick=()=>{dial=!dial;$('dialR').className='radio'+(dial?' on':'');};
+    if($('sdel')) $('sdel').onclick=()=>{ $('sdel').textContent='Tap again to delete'; $('sdel').onclick=()=>{ if(setFilter===id)setFilter=''; change(api('api/sets/'+id,{method:'DELETE'}),'Deleted '+s.name).then(closeSheet,()=>{}); }; };
+    $('ssave').onclick=()=>{ const name=$('sname').value.trim(); if(!name){$('sname').focus();toast('Give the set a name');return;}
+      // keep the set's existing order, then add new picks in library order
+      const albums=s.albums.filter(a=>inSet.has(a)).concat(L.albums.map(a=>a.id).filter(a=>inSet.has(a)&&!s.albums.includes(a)));
+      busy($('ssave'),true);
+      change(api('api/sets',{method:'POST',json:{id:id||null,name,dial,sort:$('ssort').value,albums}}),'Saved '+name).then(closeSheet,()=>busy($('ssave'),false)); };
+  });
+}
+
+function linkSheet(uid,existing){
+  let kind=existing?existing.kind:'album', to=existing?existing.to:null, q='';
+  const draw=()=>{
+    const items=kind==='album'?L.albums.filter(a=>!q||(a.title+' '+a.artist).toLowerCase().includes(q)).map(a=>{const other=cardFor(a.id);return `<button class="row" data-to="${a.id}"><span class="mini">${cover(a)}</span><span class="t"><b>${esc(a.title)}</b><span>${esc(a.artist)}${other&&(!existing||other.uid!==existing.uid)?' · has a card':''}${a.uri?'':' · no link'}</span></span><span class="radio ${to===a.id?'on':''}"></span></button>`;})
+      :L.sets.map(s=>`<button class="row" data-to="${s.id}"><span class="t"><b>${esc(s.name)}</b><span>${s.albums.length} albums</span></span><span class="radio ${to===s.id?'on':''}"></span></button>`);
+    $('pick').innerHTML=items.join('')||'<div class="empty">Nothing here yet.</div>';
+    document.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>{to=b.dataset.to;draw();$('lok').disabled=false;});
+  };
+  openSheet(`<h2>${existing?'Change card':'Link this card'}</h2><p class="sub uid">${esc(uid)}</p>
+   <div class="opts" style="margin-bottom:10px"><button class="opt" id="kA" aria-pressed="${kind==='album'}">Plays an album</button><button class="opt" id="kS" aria-pressed="${kind==='set'}">Opens a set</button></div>
+   <input class="search" id="lq" type="search" placeholder="Search albums" style="width:100%;margin-bottom:10px" aria-label="Search">
+   <div class="list picker" id="pick"></div>
+   <div class="acts">${existing?'<button class="btn danger" id="cdel">Forget card</button>':'<button class="btn ghost" id="later">Not now</button>'}<button class="btn primary" id="lok" ${to?'':'disabled'}>${existing?'Save':'Link card'}</button></div>`,()=>{
+    const setK=k=>{kind=k;to=null;$('lok').disabled=true;$('kA').setAttribute('aria-pressed',k==='album');$('kS').setAttribute('aria-pressed',k==='set');$('lq').hidden=k==='set';draw();};
+    $('kA').onclick=()=>setK('album'); $('kS').onclick=()=>setK('set');
+    $('lq').hidden=kind==='set'; $('lq').oninput=()=>{q=$('lq').value.trim().toLowerCase();draw();};
+    draw();
+    if($('later')) $('later').onclick=()=>{ api('api/unknown/dismiss',{method:'POST',json:{uid}}).then(refresh,()=>{}); closeSheet(); };
+    if($('cdel')) $('cdel').onclick=()=>{ $('cdel').textContent='Tap again to forget'; $('cdel').onclick=()=>change(api('api/cards/'+encodeURIComponent(uid),{method:'DELETE'}),'Card forgotten').then(closeSheet,()=>{}); };
+    $('lok').onclick=()=>{ if(!to) return; busy($('lok'),true);
+      const name=kind==='album'?'plays '+album(to).title:'opens '+set(to).name;
+      change(api('api/cards',{method:'POST',json:{uid,kind,to}}),'Card now '+name).then(closeSheet,()=>busy($('lok'),false)); };
+  });
+}
+
+function numberSheet(){
+  openSheet(`<h2>Add a card by its number</h2><p class="sub">For a card the Dial hasn't seen yet. The number is printed on some cards, or an NFC app on your phone shows it.</p>
+   <div class="field"><label for="un">Card number</label><input id="un" class="uid" placeholder="04:A1:B2:C3:D4:E5:80" autocomplete="off" autocapitalize="characters"></div>
+   <div class="acts"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="unOk">Next</button></div>`,()=>{
+    $('unOk').onclick=()=>{ const hex=$('un').value.replace(/[^0-9a-fA-F]/g,'').toUpperCase();
+      if(hex.length%2||hex.length<8||hex.length>20){ toast('That number looks too short or too long'); return; }
+      const uid=hex.match(/../g).join(':'); const c=L.cards.find(x=>x.uid===uid); linkSheet(uid,c||null); };
+  });
+}
+
+refresh();
+setInterval(()=>{ if(!document.hidden) refresh(); },5000);
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) refresh(); });
+</script>
+</body></html>

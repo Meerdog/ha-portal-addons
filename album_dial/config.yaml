@@ -1,0 +1,26 @@
+name: Album Dial
+version: "0.1.0"
+slug: album_dial
+description: Manage the M5 Dial's albums, sets and NFC cards from Home Assistant; the Dial syncs over Wi-Fi.
+url: https://github.com/Meerdog/ha-portal-addons
+arch: [amd64, aarch64]
+init: false
+startup: application
+boot: auto
+homeassistant_api: true
+ingress: true
+ingress_port: 8100
+panel_icon: mdi:album
+panel_title: Albums
+ports:
+  8097/tcp: 8097
+ports_description:
+  8097/tcp: The Dial's library endpoint
+options:
+  media_player: media_player.ultra
+  dial_token: ""
+  card_events: true
+schema:
+  media_player: str
+  dial_token: password?
+  card_events: bool?
