@@ -1,0 +1,1455 @@
+"""Art Matrix Bridge: WiiM album art -> 128x128 JPEG -> Pimoroni Art Matrix.
+
+Runs as a Home Assistant add-on. It listens to Home Assistant's websocket for
+state changes on one media_player (the WiiM), so it hears about a new album
+as soon as Home Assistant does (the WiiM integration is local push over UPnP).
+It downloads the cover once per album, resizes and tunes it for an LED panel,
+and keeps it in memory and on disk.
+
+The frame asks GET /frame?rev=N. If N is already the newest revision the
+request is held open until something changes (or `wait` seconds pass, then
+204). The changed state comes back in the same response as the image, so a new
+album reaches the frame in one round trip with no polling delay.
+
+Endpoints
+  GET  /frame?rev=N&wait=25   long-poll for the frame (image/jpeg + X-* headers)
+  GET  /art/<key>.jpg         a cached cover
+  GET  /now                   current state as JSON
+  GET  /                      preview page: what the frame would show, scaled up
+
+Photos mode (see photos.py)
+  GET  /photos                keys of the pictures in Media > art_matrix
+  GET  /photo/<key>.jpg       one of them, 128x128
+
+Weather mode (see weather.py and wxmap.py)
+  GET  /weather?map=1         today, 7 days, alerts; with map=1 the radar map's details
+  GET  /weather/map.png       the local radar map, 128x128 PNG
+
+History (see history.py): weather every 10 minutes and every train at the home
+stop, logged all the time to /share/art_matrix/history.db for later analysis.
+Browsed and downloaded (CSV, or the whole database) from the sidebar page.
+
+Frame updates (see updates.py; autoupdate.py fetches new ones from the home
+portal when the auto_update option is on)
+  GET  /plugin/manifest       newest plugin files with their SHA-256 hashes
+  GET  /plugin/file/<plugin>/<file>  one of those files
+
+Home Assistant sidebar page (ingress, port 8100, only reachable through HA, so
+only signed-in Home Assistant users can upload)
+  GET  /                      upload plugins, see the frame's version, preview
+  POST /upload                a zip of plugin folders (wiim_art/, nate_photos/)
+  GET  /status                JSON for that page
+  GET  /history               the log's counts, latest readings and trains
+  GET  /history/<table>.csv   weather, trains or predictions (?days=N)
+  GET  /history/history.db    a copy of the whole log
+
+Home Assistant controls (see controls.py): the add-on makes helpers for the
+frame's mode, brightness, auto dim, screen and MBTA stop, and passes changes
+to the frame in the same long-poll (X-Ctl headers). The frame reports what it
+is doing on every request, and the helpers follow the remote.
+
+It never sends the WiiM a command.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+import unicodedata
+from collections import OrderedDict
+
+import aiohttp
+from aiohttp import web
+
+import tune
+from controls import Controls, HaLink, spawn
+from mbta import Mbta
+from photos import PhotoLibrary
+from updates import PluginStore, UploadError, unpack
+from weather import Weather
+from wxmap import RadarMap
+from sky import Sky
+from autoupdate import AutoUpdate
+from history import History
+
+LOG = logging.getLogger("art_matrix_bridge")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+OPTIONS_PATH = "/data/options.json"
+CACHE_DIR = "/data/cache"
+MEDIA_DIR = "/media"
+SUPERVISOR = "http://supervisor/core"
+WS_URL = "ws://supervisor/core/websocket"
+
+
+def find_token():
+    """The Supervisor's token for this add-on, and where it came from.
+
+    The base image starts us through s6-overlay's /init, which can run CMD with
+    a cleaned environment, so SUPERVISOR_TOKEN isn't always in os.environ. s6
+    keeps the container's own environment as one file per variable."""
+    for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value, f"environment ({name})"
+    for folder in ("/run/s6/container_environment", "/var/run/s6/container_environment"):
+        for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+            try:
+                with open(os.path.join(folder, name)) as f:
+                    value = f.read().strip()
+            except OSError:
+                continue
+            if value:
+                return value, f"{folder}/{name}"
+    return "", "nowhere"
+
+
+TOKEN, TOKEN_FROM = find_token()
+
+# Coalesce the burst of state changes a track change produces (title first,
+# picture a moment later) into one update for the frame.
+SETTLE_S = 0.08
+# Give up waiting for a slow cover after this and send the state without it.
+ART_TIMEOUT_S = 4.0
+# Switching albums (the M5 Dial, a new queue) can flash the old album and the
+# one the WiiM last had before the new one arrives. While music was playing in
+# the last minute, a new cover waits until it has been the same, and playing,
+# for this long (the add-on's cover_settle_s option; 0 sends every change at
+# once). The first cover after the music has been off goes out straight away.
+RECENT_PLAY_S = 60
+HOLD_MAX_FACTOR = 3
+MEMORY_CACHE = 300
+MAX_WAIT_S = 30
+# Cover files kept on disk (newest first); older ones are removed once a day.
+# About 15 KB each, so this is some 30 MB.
+COVERS_KEPT = 2000
+# Cache keys are letters and digits only. They come straight from the address
+# of /art/<key>.jpg and /photo/<key>.jpg on the frame's port (open to the
+# network) and become file names. aiohttp's routing happens to refuse a key
+# with a slash in it today; this makes sure of it here rather than relying
+# on that.
+KEY_OK = re.compile(r"^[A-Za-z0-9]{1,64}$")
+# Home Assistant's ingress proxy: the only address allowed to reach port 8100
+INGRESS_PEERS = {"172.30.32.2"}
+
+def load_options():
+    defaults = {
+        "media_player": "media_player.wiim_ultra",
+        "art_size": 128,
+        "jpeg_quality": 92,
+        "sharpen": 60,
+        "saturation": 1.08,
+        "frame_token": "",
+        "photo_folder": "art_matrix",
+        "photo_fit": "crop",
+        "mbta_api_key": "",
+        "cover_settle_s": 4.0,
+        "weather_entity": "weather.forecast_home",
+        "weather_alerts": True,
+        "weather_map": True,
+        "starmap_latitude": "",
+        "starmap_longitude": "",
+        "history": True,
+        "history_stop": "Stony Brook",
+        "auto_update": False,
+        "auto_update_url": "",
+        "auto_update_minutes": 5,
+        "auto_update_cf_client_id": "",
+        "auto_update_cf_client_secret": "",
+    }
+    try:
+        with open(OPTIONS_PATH) as f:
+            defaults.update(json.load(f))
+    except (OSError, ValueError):
+        LOG.warning("no options file, using defaults")
+    return defaults
+
+
+OPT = load_options()
+
+
+def ascii_fold(text, limit=80):
+    """Header-safe, LED-font-safe text: accents folded, anything else dropped."""
+    if not text:
+        return ""
+    folded = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii")
+    return " ".join(folded.split())[:limit]
+
+
+def art_key(picture):
+    """Stable id for a cover. The proxy URL's token rotates, so drop the query
+    except Home Assistant's `cache` value, which changes with the image."""
+    if not picture:
+        return "none"
+    base, _, query = picture.partition("?")
+    cache = ""
+    for part in query.split("&"):
+        if part.startswith("cache="):
+            cache = part
+    return hashlib.sha1(f"{base}?{cache}".encode()).hexdigest()[:16]
+
+
+def tune_for_leds(raw, size, quality, sharpen, saturation, fit="crop"):
+    """A cover as 128x128 JPEG with the add-on's own settings (see tune.py)."""
+    return tune.render(raw, size, {"resample": "lanczos", "sharpen": sharpen, "gamma": 1.0,
+                                   "contrast": 1.0, "saturation": saturation, "format": "jpeg",
+                                   "fit": fit, "quality": quality})
+
+
+def make_cover(raw, fit=None):
+    """A cover or photo for the frame, made the way the cover test last saved
+    ("Use this"), or with the add-on's settings."""
+    params = tune.base_params(OPT)
+    if fit:
+        params["fit"] = fit
+    return tune.render(raw, OPT["art_size"], params)
+
+
+def tuning_sig():
+    """Short tag for the current settings, added to cover keys so a change of
+    settings makes the frame load the cover again."""
+    text = json.dumps(tune.base_params(OPT), sort_keys=True)
+    return hashlib.sha1(text.encode()).hexdigest()[:4]
+
+
+TEST_IDLE_S = 5 * 60   # a cover test ends this long after the last version was shown
+TEST_UNWATCHED_S = 60  # ...or this long after the Art Matrix page was closed
+
+
+class ArtCache:
+    def __init__(self):
+        self.mem = OrderedDict()
+        os.makedirs(CACHE_DIR, exist_ok=True)
+
+    def get(self, key):
+        if not KEY_OK.match(key or ""):
+            return None
+        if key in self.mem:
+            self.mem.move_to_end(key)
+            return self.mem[key]
+        path = os.path.join(CACHE_DIR, f"{key}.jpg")
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        try:
+            os.utime(path)  # in use: prune() removes the longest unused first
+        except OSError:
+            pass
+        self.put(key, data, write=False)
+        return data
+
+    def has(self, key):
+        """True if the picture is already made, without loading it."""
+        return bool(KEY_OK.match(key or "")) and (
+            key in self.mem or os.path.exists(os.path.join(CACHE_DIR, f"{key}.jpg")))
+
+    def prune(self, photo_keys=None, keep=()):
+        """Tidy the files on disk: covers beyond the newest COVERS_KEPT go, and
+        so do photos (p<key>.jpg) that are no longer in the folder, when
+        photo_keys says which are. Returns how many files were removed."""
+        covers, doomed = [], []
+        try:
+            names = os.listdir(CACHE_DIR)
+        except OSError:
+            return 0
+        for name in names:
+            key, ext = os.path.splitext(name)
+            if ext != ".jpg" or key in keep or key in self.mem:
+                continue
+            path = os.path.join(CACHE_DIR, name)
+            if key.startswith("p"):       # a photo; cover keys are hex
+                if photo_keys is not None and key[1:] not in photo_keys:
+                    doomed.append(path)
+                continue
+            try:
+                covers.append((os.path.getmtime(path), path))
+            except OSError:
+                pass
+        covers.sort(reverse=True)
+        doomed += [path for _, path in covers[COVERS_KEPT:]]
+        removed = 0
+        for path in doomed:
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                pass
+        return removed
+
+    def put(self, key, data, write=True):
+        if not KEY_OK.match(key or ""):
+            return
+        self.mem[key] = data
+        self.mem.move_to_end(key)
+        while len(self.mem) > MEMORY_CACHE:
+            self.mem.popitem(last=False)
+        if write:
+            try:
+                with open(os.path.join(CACHE_DIR, f"{key}.jpg"), "wb") as f:
+                    f.write(data)
+            except OSError as e:
+                LOG.warning("couldn't write cache: %s", e)
+
+
+class Bridge:
+    def __init__(self, session):
+        self.session = session
+        self.cache = ArtCache()
+        # Starts from the clock, not 0, so it can't happen to equal the rev the
+        # frame kept from before a restart of the add-on. When it did (say both
+        # at 1) the frame was told "nothing new" and kept the old cover until
+        # the next track. Small enough for the frame's 31-bit integers.
+        self.rev = int(time.time()) % 500_000_000
+        self.publishing = asyncio.Lock()
+        self.state = {"state": "unknown", "key": "none", "title": "", "artist": "", "album": "",
+                      "changed": time.time()}
+        self.changed = asyncio.Condition()
+        self.pending = None  # latest raw HA state waiting to settle
+        self.settle_task = None
+        self.held = None     # (cover key, first seen, raw state) of a cover waiting out a switch
+        self.release_task = None
+        self.last_played = 0.0  # when a cover was last shown with music playing
+        self.timings = {}
+        self.plugin = PluginStore()
+        self.photos = PhotoLibrary(
+            os.path.join(MEDIA_DIR, OPT["photo_folder"].strip("/")), self.cache,
+            lambda raw: make_cover(raw, OPT["photo_fit"]))
+        self.frame_seen = None  # what the frame last told us: version, update status, when
+        self.frame_boot = None  # the number the frame gives its current start
+        self.frame_starts = []  # [{"at", "why", "first"}], newest first: the frame's restarts
+        self.frame_dips = 0     # times its supply has dipped since it started
+        self.mbta = Mbta(session, OPT.get("mbta_api_key") or "")
+        self.weather = Weather(session, SUPERVISOR, TOKEN, OPT.get("weather_entity") or "",
+                               OPT.get("weather_alerts", True) is not False)
+        self.weather.map = RadarMap(session, self.weather, OPT.get("weather_map", True) is not False)
+        self.history = History(self.mbta, self.weather, OPT.get("history", True) is not False,
+                               OPT.get("history_stop") or "Stony Brook")
+        self.sky = Sky(session, SUPERVISOR, TOKEN, OPT.get("starmap_latitude"), OPT.get("starmap_longitude"))
+        self.controls = Controls(self.wake_frame)
+        self.auto = AutoUpdate(session, self.plugin, self.plugin_changed, OPT.get("auto_update"),
+                               OPT.get("auto_update_url") or "", OPT.get("auto_update_minutes") or 5,
+                               cf_id=OPT.get("auto_update_cf_client_id") or "",
+                               cf_secret=OPT.get("auto_update_cf_client_secret") or "")
+        self.ha_status = "Connecting to Home Assistant."
+        self.tune_sig = tuning_sig()
+        self.picture = None       # the playing cover's address in Home Assistant
+        self.last_raw = None      # (cover key, original image bytes) of the last cover fetched
+        self.test = None          # a cover test (tune.CoverTest) while one is open
+        self.frame_rev, self.frame_show = -1, ""   # what the frame last said it has and shows
+        self.test_generation = 0
+        self.test_ended = ""      # why the last cover test ended, for the page
+        self.test_task = None
+        self.entity_problem = ""
+        self.controls.post_state = self.post_state
+
+    # ---- Home Assistant side -------------------------------------------------
+
+    async def watch_home_assistant(self):
+        entity = OPT["media_player"]
+        while True:
+            ws = None
+            try:
+                # max_msg_size=0: get_states on a big Home Assistant can pass aiohttp's 4 MB default
+                async with self.session.ws_connect(WS_URL, heartbeat=30, max_msg_size=0) as ws:
+                    link = HaLink(ws)
+                    await ws.receive_json()  # auth_required
+                    await ws.send_json({"type": "auth", "access_token": TOKEN})
+                    auth = await ws.receive_json()
+                    if auth.get("type") != "auth_ok":
+                        if TOKEN:
+                            self.ha_status = ("Home Assistant refused the add-on's sign-in "
+                                              f"({auth.get('message') or auth.get('type')}). "
+                                              "Uninstall and reinstall the add-on to get a new token.")
+                        else:
+                            self.ha_status = ("The add-on has no Home Assistant token. "
+                                              "Check that Home Assistant API access is on for it.")
+                        raise RuntimeError(f"auth failed: {auth}")
+                    self.ha_status = "Signed in to Home Assistant, loading."
+
+                    await ws.send_json({"id": 1, "type": "get_states"})
+                    await ws.send_json({"id": 2, "type": "subscribe_trigger",
+                                        "trigger": {"platform": "state", "entity_id": entity}})
+                    LOG.info("connected to Home Assistant, watching %s", entity)
+
+                    async for msg in ws:
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            continue
+                        data = json.loads(msg.data)
+                        if link.got(data) or self.controls.on_event(data):
+                            continue
+                        if data.get("id") == 1 and data.get("type") == "result":
+                            states = data.get("result") or []
+                            found = False
+                            for st in states:
+                                if st.get("entity_id") == entity:
+                                    found = True
+                                    self.on_state(st)
+                            players = sorted(st.get("entity_id", "") for st in states
+                                             if st.get("entity_id", "").startswith("media_player."))
+                            if found:
+                                self.ha_status = f"Connected, watching {entity}."
+                                self.entity_problem = ""
+                            else:
+                                self.entity_problem = (
+                                    f"{entity} isn't in Home Assistant. Set media_player in the add-on's "
+                                    "Configuration to the WiiM's entity: "
+                                    + (", ".join(players[:12]) or "no media players found") + ".")
+                                self.ha_status = "Connected, but " + self.entity_problem
+                                LOG.warning(self.entity_problem)
+                            # its calls are answered by this loop, so it runs beside it
+                            spawn(self.controls.attach(link, states))
+                        elif data.get("type") == "event" and data.get("id") == 2:
+                            to_state = (((data.get("event") or {}).get("variables") or {})
+                                        .get("trigger") or {}).get("to_state")
+                            if to_state:
+                                self.on_state(to_state)
+            except Exception as e:  # noqa: BLE001
+                LOG.warning("Home Assistant connection lost (%s), retrying", e)
+            else:
+                LOG.warning("Home Assistant closed the connection (%s), retrying",
+                            ws.close_code if ws is not None else "?")
+            self.controls.detach()
+            await asyncio.sleep(3)
+
+    def on_state(self, st):
+        self.timings["ha_event"] = time.monotonic()
+        self.pending = st
+        if self.settle_task is None or self.settle_task.done():
+            self.settle_task = spawn(self.settle())
+
+    async def settle(self):
+        # Keep going while updates arrive, so one that lands during a cover
+        # download isn't dropped.
+        while self.pending is not None:
+            await asyncio.sleep(SETTLE_S)
+            st, self.pending = self.pending, None
+            if st is not None:
+                await self.publish(st)
+
+    def _hold_for_switch(self, st, key, state):
+        """True if this cover should wait: music was playing a moment ago and
+        the cover is changing. Keeps the latest state and releases it once the
+        same cover has been playing for cover_settle_s."""
+        settle = float(OPT.get("cover_settle_s") or 0)
+        now = time.monotonic()
+        if self.state["state"] == "playing" and self.state["key"] != "none":
+            self.last_played = now
+        if (settle <= 0 or key[:16] == self.state["key"][:16]
+                or now - self.last_played > RECENT_PLAY_S):
+            self.held = None
+            return False
+        if self.held is None or self.held[0] != key:
+            self.held = (key, now, st)
+            if key != "none":
+                LOG.info("cover changing: holding %s until it settles", key)
+                picture = (st.get("attributes") or {}).get("entity_picture")
+                if self.cache.get(key) is None and picture:
+                    spawn(self._prefetch(picture, key))
+        else:
+            self.held = (key, self.held[1], st)
+        waited = now - self.held[1]
+        if waited >= settle and (state == "playing" or waited >= settle * HOLD_MAX_FACTOR):
+            self.held = None
+            return False
+        due = settle if state == "playing" else settle * HOLD_MAX_FACTOR
+        if self.release_task is None or self.release_task.done():
+            self.release_task = spawn(self._release(due - waited))
+        return True
+
+    async def _release(self, delay):
+        await asyncio.sleep(max(0.05, delay) + 0.02)
+        self.release_task = None  # so a cover that changed meanwhile can set a new timer
+        held = self.held
+        if held is not None:
+            await self.publish(held[2])
+
+    async def _prefetch(self, picture, key):
+        try:
+            await asyncio.wait_for(self.fetch_art(picture, key), ART_TIMEOUT_S)
+        except Exception as e:  # noqa: BLE001
+            LOG.info("couldn't fetch the waiting cover yet (%s)", e)
+
+    async def publish(self, st):
+        # One at a time. publish() waits on the cover download, and it is
+        # called from three places (Home Assistant's events, the timer that
+        # releases a held cover, "Use this"); two running at once could finish
+        # out of order and leave the older state as the current one.
+        async with self.publishing:
+            await self._publish(st)
+
+    async def _publish(self, st):
+        attrs = st.get("attributes") or {}
+        picture = attrs.get("entity_picture")
+        key = art_key(picture)
+        if key != "none":
+            key += self.tune_sig
+        new = {
+            "state": st.get("state", "unknown"),
+            "key": key,
+            "title": ascii_fold(attrs.get("media_title")),
+            "artist": ascii_fold(attrs.get("media_artist") or attrs.get("media_album_artist")),
+            "album": ascii_fold(attrs.get("media_album_name")),
+        }
+        if self._hold_for_switch(st, key, new["state"]):
+            return
+        self.picture, self.last_state = picture, st
+        same = all(self.state.get(k) == new[k] for k in ("state", "key", "title"))
+        if same:
+            return
+
+        if key != "none" and self.cache.get(key) is None:
+            t0 = time.monotonic()
+            try:
+                await asyncio.wait_for(self.fetch_art(picture, key), ART_TIMEOUT_S)
+                LOG.info("cover %s ready in %.0f ms", key, (time.monotonic() - t0) * 1000)
+            except Exception as e:  # noqa: BLE001
+                LOG.warning("cover fetch failed (%s), sending state without it", e)
+                new["key"] = "none"
+
+        new["changed"] = time.time()
+        test = self.test
+        if (test is not None and test.index is not None and new["key"] != "none"
+                and new["key"][:16] != test.source_key):
+            self.stop_test("the album changed")
+        async with self.changed:
+            self.state = new
+            self.rev += 1
+            self.changed.notify_all()
+        took = (time.monotonic() - self.timings.get("ha_event", time.monotonic())) * 1000
+        LOG.info("rev %d: %s | %s - %s (%.0f ms after HA event)",
+                 self.rev, new["state"], new["artist"], new["title"], took)
+
+    async def fetch_art(self, picture, key):
+        if picture.startswith(("http://", "https://")):
+            url, headers = picture, {}
+        else:
+            url, headers = SUPERVISOR + picture, {"Authorization": f"Bearer {TOKEN}"}
+        async with self.session.get(url, headers=headers) as resp:
+            resp.raise_for_status()
+            raw = await resp.read()
+        self.last_raw = (key[:16], raw)
+        loop = asyncio.get_running_loop()
+        jpeg = await loop.run_in_executor(None, make_cover, raw)
+        self.cache.put(key, jpeg)
+
+    async def post_state(self, entity, state, attributes):
+        # a read-only sensor; Home Assistant keeps it until it restarts
+        try:
+            async with self.session.post(f"{SUPERVISOR}/api/states/{entity}",
+                                         headers={"Authorization": f"Bearer {TOKEN}"},
+                                         json={"state": state, "attributes": attributes}) as resp:
+                if resp.status < 300:
+                    return True
+                LOG.warning("couldn't update %s: HTTP %d", entity, resp.status)
+        except aiohttp.ClientError as e:
+            LOG.warning("couldn't update %s: %s", entity, e)
+        return False
+
+    async def wake_frame(self):
+        async with self.changed:
+            self.changed.notify_all()
+
+    # ---- frame side ----------------------------------------------------------
+
+    def authorised(self, request):
+        token = OPT.get("frame_token") or ""
+        return not token or request.headers.get("X-Frame-Token") == token
+
+    def view(self):
+        """What the frame should show: the cover test's picture while one is
+        on the frame, otherwise what's playing."""
+        test = self.test
+        if test is not None and test.index is not None:
+            self.check_test()
+        if test is not None and test.index is not None:
+            v = test.variants[test.index]
+            return {"state": "playing", "key": test.key(test.index), "title": v["label"],
+                    "artist": f"Cover test {test.index + 1} of {len(test.variants)}",
+                    "album": "-"}, v["image"]
+        art = self.cache.get(self.state["key"]) if self.state["key"] != "none" else None
+        return self.state, art
+
+    def frame_headers(self):
+        # Never send an empty header value: the frame's HTTP client strips the
+        # line before splitting on ": ", so "X-Album: " fails to parse.
+        s, _ = self.view()
+        test = self.test
+        extra = {}
+        if test is not None and test.index is not None:
+            extra["X-Tune"] = f"{test.index + 1}/{len(test.variants)} {test.variants[test.index]['label']}"
+        return {**extra,
+            "X-Rev": str(self.rev),
+            "X-State": s["state"] or "unknown",
+            "X-Art-Key": s["key"] or "none",
+            "X-Title": s["title"] or "-",
+            "X-Artist": s["artist"] or "-",
+            "X-Album": s["album"] or "-",
+            "X-Plugin-Version": self.plugin.version or "none",
+            **self.controls.header(),
+            "Cache-Control": "no-store",
+        }
+
+    async def handle_frame(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        try:
+            have = int(request.query.get("rev", "-1"))
+        except ValueError:
+            have = -1
+        try:
+            wait = min(float(request.query.get("wait", "25")), MAX_WAIT_S)
+        except ValueError:
+            wait = MAX_WAIT_S
+        if "pv" in request.query:  # the frame (the preview page doesn't send it)
+            self.frame_rev, self.frame_show = have, request.query.get("show", "")
+            self.frame_seen = {"version": request.query["pv"], "update": request.query.get("us", ""),
+                               "at": time.time(), "address": request.remote}
+        if "bid" in request.query:
+            self.note_frame(request.query)
+        self.controls.on_report(request.query)
+        self.on_test_step(request.query)
+        # the preview page doesn't take part in controls: its rev never holds it up
+        ctl = request.query.get("cr", str(self.controls.rev)) if "show" in request.query else None
+
+        def news():
+            return (self.rev != have or self.plugin.version != offered
+                    or (ctl is not None and str(self.controls.rev) != ctl))
+
+        offered = self.plugin.version
+        if not news():
+            async with self.changed:
+                try:
+                    # also answer at once for a new plugin or a control change
+                    await asyncio.wait_for(self.changed.wait_for(news), wait)
+                except asyncio.TimeoutError:
+                    return web.Response(status=204, headers=self.frame_headers())
+
+        if have == self.rev:
+            # only controls (or the plugin offer) changed: the frame has this cover already
+            return web.Response(status=200, body=b"", headers=self.frame_headers(),
+                                content_type="application/octet-stream")
+        _, art = self.view()
+        return web.Response(status=200, body=art or b"", headers=self.frame_headers(),
+                            content_type=tune.content_type(art) if art else "application/octet-stream")
+
+    def note_frame(self, query):
+        """Keep a record of the frame's restarts and of dips in its power.
+
+        The frame sends a number for its current start (bid), why it started
+        (why: a note its updater left, or "power" / "restart" from the chip),
+        and how often the panel's driver has cut the light since because the
+        supply sagged (pt). Each change is logged with the time, so "it reset
+        again" can be looked up here and in the add-on's Log tab."""
+        bid = query.get("bid", "")
+        if bid and bid != self.frame_boot:
+            first = self.frame_boot is None      # we have only just started ourselves
+            self.frame_boot, self.frame_dips = bid, 0
+            why = {"power": "the power came on, or its RESET button",
+                   "restart": "it restarted without leaving a note (its Reboot button, the rescue timer, or a crash)",
+                   }.get(query.get("why", ""), ascii_fold(query.get("why", "")) or "unknown")
+            self.frame_starts = ([{"at": time.time(), "why": why, "first": first}] + self.frame_starts)[:10]
+            if first:
+                LOG.info("frame is up; its last start: %s", why)
+            else:
+                LOG.warning("frame restarted: %s", why)
+        try:
+            dips = int(query.get("pt", "0"))
+        except ValueError:
+            dips = 0
+        if dips > self.frame_dips:
+            LOG.warning("frame: its power supply dipped and the panel blanked (%d since it started)", dips)
+        self.frame_dips = max(dips, 0)
+
+    async def handle_art(self, request):
+        art = self.cache.get(request.match_info["key"])
+        if art is None:
+            return web.Response(status=404)
+        return web.Response(body=art, content_type=tune.content_type(art))
+
+    # ---- cover test (Art Matrix page) ------------------------------------------
+
+    def bump(self):
+        """The frame should take another look at what it shows."""
+        self.rev += 1
+        if self.test is not None:
+            self.test.shown_rev = self.rev
+        spawn(self.wake_frame())
+
+    def show_test(self, i):
+        test = self.test
+        test.index = i % len(test.variants)
+        test.started = time.monotonic()
+        self.bump()
+
+    def stop_test(self, why="stopped"):
+        if self.test is not None and self.test.index is not None:
+            self.test.index = None
+            self.test_ended = why
+            LOG.info("cover test ended: %s", why)
+            self.rev += 1
+            spawn(self.wake_frame())
+
+    def check_test(self):
+        """End a cover test nobody is looking at, so it can't keep the frame on
+        an old cover: 5 minutes after the last version was shown, or a minute
+        after the Art Matrix page was closed."""
+        test = self.test
+        if test is None or test.index is None:
+            return
+        now = time.monotonic()
+        if now - test.started > TEST_IDLE_S:
+            self.stop_test("nothing new was shown for 5 minutes")
+        elif now - max(test.page_seen, test.started) > TEST_UNWATCHED_S:
+            self.stop_test("the Art Matrix page was closed")
+
+    async def watch_test(self):
+        while self.test is not None and self.test.index is not None:
+            await asyncio.sleep(5)
+            self.check_test()
+
+    def on_test_step(self, query):
+        """The frame's round arrows while a test is on it: &tsq=<press count>&tsd=<net steps>."""
+        test = self.test
+        seq = query.get("tsq")
+        if test is None or test.index is None or not seq or seq == test.last_seq:
+            return
+        test.last_seq = seq
+        if query.get("tsx") == "1":
+            self.stop_test("BACK on the remote")
+            return
+        try:
+            d = int(query.get("tsd", "0"))
+        except ValueError:
+            return
+        if d:
+            test.index = (test.index + d) % len(test.variants)
+            test.started = time.monotonic()
+            self.rev += 1
+            test.shown_rev = self.rev
+
+    async def current_raw(self):
+        """The playing cover's original image."""
+        key = self.state["key"][:16]
+        if key == "none" or not self.picture:
+            return None
+        if self.last_raw is not None and self.last_raw[0] == key:
+            return self.last_raw[1]
+        picture = self.picture
+        if picture.startswith(("http://", "https://")):
+            url, headers = picture, {}
+        else:
+            url, headers = SUPERVISOR + picture, {"Authorization": f"Bearer {TOKEN}"}
+        async with self.session.get(url, headers=headers) as resp:
+            resp.raise_for_status()
+            raw = await resp.read()
+        self.last_raw = (key, raw)
+        return raw
+
+    async def open_test(self, raw, name):
+        loop = asyncio.get_running_loop()
+        self.test_generation += 1
+        test = await loop.run_in_executor(None, tune.CoverTest, raw, name, OPT["art_size"],
+                                          tune.base_params(OPT), self.test_generation)
+        test.page_seen = time.monotonic()
+        # the cover playing when the test began: if the album changes, the test ends
+        test.source_key = self.state["key"][:16]
+        self.test, self.test_ended = test, ""
+        self.show_test(0)  # straight onto the frame: what it shows now, to compare with
+        if self.test_task is None or self.test_task.done():
+            self.test_task = spawn(self.watch_test())
+        return test
+
+    def test_status(self):
+        saved, label = tune.load_saved()
+        return {"test": self.test.summary() if self.test else None, "frame": self.frame_state(),
+                "using": label if saved else "the add-on's settings", "ended": self.test_ended}
+
+    def frame_state(self):
+        """Whether the version picked is on the frame yet, for the page."""
+        test = self.test
+        if test is None or test.index is None:
+            return ""
+        if not self.frame_seen or time.time() - self.frame_seen["at"] > 60:
+            return "The frame hasn't checked in for a minute: is it on?"
+        if self.frame_rev < test.shown_rev:
+            return "Sending to the frame..."
+        if self.frame_show and self.frame_show != "wiim_art":
+            return f"Sent, but the frame shows {self.frame_show}: update the frame's plugins"
+        label = test.variants[test.index]["label"]
+        return f"On the frame now: {test.index + 1} of {len(test.variants)}, {label}"
+
+
+    async def handle_test(self, request):
+        """GET: the test as JSON. POST action=start|show|stop|use|reset, i=<variant>."""
+        if request.method == "GET":
+            if self.test is not None:
+                self.test.page_seen = time.monotonic()
+            return web.json_response(self.test_status())
+        form = await request.post()
+        action = form.get("action", "")
+        try:
+            i = int(form.get("i", "0"))
+        except ValueError:
+            i = 0
+        try:
+            if action == "start":
+                raw = await self.current_raw()
+                if raw is None:
+                    return web.json_response({"ok": False, "error": "Nothing is playing. Play an album, or choose a picture."}, status=400)
+                s = self.state
+                await self.open_test(raw, f"{s['artist']} - {s['title']}".strip(" -") or "the playing cover")
+            elif action == "picture":
+                upload = form.get("file")
+                if upload is None or not hasattr(upload, "file"):
+                    return web.json_response({"ok": False, "error": "Choose a picture first."}, status=400)
+                raw = upload.file.read(12 * 1024 * 1024)
+                try:
+                    await self.open_test(raw, upload.filename or "your picture")
+                except Exception:  # noqa: BLE001  not an image
+                    return web.json_response({"ok": False, "error": "That file isn't a picture the add-on can read."}, status=400)
+            elif self.test is None:
+                return web.json_response({"ok": False, "error": "Start a test first."}, status=400)
+            elif action == "show":
+                self.show_test(i)
+            elif action == "stop":
+                self.stop_test("you pressed Stop")
+            elif action == "use":
+                v = self.test.variants[i % len(self.test.variants)]
+                tune.save(v["params"], v["label"])
+                LOG.info("cover settings now: %s %s", v["label"], v["params"])
+                await self.apply_new_settings()
+            elif action == "reset":
+                tune.forget()
+                await self.apply_new_settings()
+            else:
+                return web.json_response({"ok": False, "error": "unknown action"}, status=400)
+        except aiohttp.ClientError as e:
+            return web.json_response({"ok": False, "error": f"couldn't get the cover: {e}"}, status=502)
+        return web.json_response({"ok": True, **self.test_status()})
+
+    async def apply_new_settings(self):
+        """After "Use this" or a reset: photos and the playing cover are made
+        again with the new settings, and the frame reloads the cover."""
+        self.stop_test("you chose a version")
+        self.tune_sig = tuning_sig()
+        for key in [k for k in self.cache.mem if k.startswith("p")]:
+            del self.cache.mem[key]
+        try:
+            for name in os.listdir(CACHE_DIR):
+                if name.startswith("p"):
+                    os.remove(os.path.join(CACHE_DIR, name))
+        except OSError:
+            pass
+        st = getattr(self, "last_state", None)
+        if st is not None:
+            await self.publish(st)
+
+    async def handle_test_image(self, request):
+        test = self.test
+        try:
+            i = int(request.match_info["i"])
+            data = test.variants[i]["image"]
+        except (AttributeError, ValueError, IndexError, TypeError):
+            return web.Response(status=404)
+        return web.Response(body=data, content_type=tune.content_type(data),
+                            headers={"Cache-Control": "no-store"})
+
+    async def handle_now(self, _request):
+        return web.json_response({"rev": self.rev, **self.state})
+
+    async def handle_index(self, _request):
+        return web.Response(content_type="text/html", text=PREVIEW_PAGE)
+
+    # ---- photos ----------------------------------------------------------------
+
+    async def handle_photo_list(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        return web.json_response(self.photos.listing())
+
+    async def handle_photo(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        data = await self.photos.get(request.match_info["key"])
+        if data is None:
+            return web.Response(status=404)
+        return web.Response(body=data, content_type="image/jpeg")
+
+    # ---- MBTA ------------------------------------------------------------------
+
+    async def handle_mbta(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        body = await self.mbta.answer(home=request.query.get("home", "")[:40],
+                                      want_stations=request.query.get("stations") == "1")
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+    # ---- weather ----------------------------------------------------------------
+
+    async def handle_weather(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        return web.json_response(await self.weather.answer(want_map=request.query.get("map") == "1"),
+                                 headers={"Cache-Control": "no-store"})
+
+    async def handle_weather_map(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        data = await self.weather.map.get_png()
+        if data is None:
+            return web.Response(status=503, headers={"Retry-After": "60"})
+        return web.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+    async def handle_panel_map(self, _request):
+        """The radar map for the sidebar page, so it can be looked at without
+        waiting for the frame's Weather mode (no frame token: ingress only)."""
+        data = await self.weather.map.get_png()
+        if data is None:
+            return web.Response(status=503, headers={"Retry-After": "30", "Cache-Control": "no-store"})
+        return web.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+    async def handle_panel_map_info(self, _request):
+        m = self.weather.map
+        m.want()
+        return web.json_response({**m.info(), "summary": m.summary(), "on": m.on},
+                                 headers={"Cache-Control": "no-store"})
+
+    # ---- history (sidebar page only) ---------------------------------------------
+
+    async def handle_history(self, _request):
+        return web.json_response(await self.history.summary(), headers={"Cache-Control": "no-store"})
+
+    async def handle_history_csv(self, request):
+        what = request.match_info["table"]
+        if what not in ("weather", "trains", "predictions") or self.history.db is None:
+            return web.Response(status=404, text="No such log.")
+        try:
+            days = max(1, min(int(request.query.get("days", "0")), 100000)) if request.query.get("days") else None
+        except ValueError:
+            days = None
+        data = await asyncio.to_thread(self.history.export, what, days)
+        stamp = time.strftime("%Y-%m-%d")
+        return web.Response(body=data, content_type="text/csv", charset="utf-8", headers={
+            "Content-Disposition": f'attachment; filename="art-matrix-{what}-{stamp}.csv"',
+            "Cache-Control": "no-store"})
+
+    async def handle_history_db(self, _request):
+        if self.history.db is None:
+            return web.Response(status=404, text="The log isn't running.")
+        data = await asyncio.to_thread(self.history.copy)
+        stamp = time.strftime("%Y-%m-%d")
+        return web.Response(body=data, content_type="application/vnd.sqlite3", headers={
+            "Content-Disposition": f'attachment; filename="art-matrix-history-{stamp}.db"',
+            "Cache-Control": "no-store"})
+
+    # ---- star map ---------------------------------------------------------------
+
+    async def handle_sky(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        return web.json_response(await self.sky.answer(), headers={"Cache-Control": "no-store"})
+
+    # ---- plugin updates --------------------------------------------------------
+
+    async def handle_manifest(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        return web.json_response(self.plugin.manifest)
+
+    async def handle_plugin_file(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        data = self.plugin.read(f"{request.match_info['plugin']}/{request.match_info['name']}")
+        if data is None:
+            return web.Response(status=404)
+        return web.Response(body=data, content_type="application/octet-stream")
+
+    async def handle_upload(self, request):
+        uploads = []
+        try:
+            reader = await request.multipart()
+            async for part in reader:
+                if part.filename:
+                    uploads.append((part.filename, bytes(await part.read(decode=False))))
+            if not uploads:
+                raise UploadError("no files were chosen")
+            changed = self.plugin.replace(unpack(uploads))
+        except UploadError as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        if changed:
+            LOG.info("plugin %s uploaded (%d files)", self.plugin.version, len(self.plugin.manifest["files"]))
+            await self.plugin_changed()
+        return web.json_response({"ok": True, "changed": changed, **self.status()})
+
+    async def plugin_changed(self):
+        async with self.changed:
+            self.changed.notify_all()  # wakes the frame's waiting request
+
+    async def handle_autoupdate_check(self, _request):
+        await self.auto.check()
+        return web.json_response(self.status())
+
+    async def housekeeping(self):
+        """Once a day (and a minute after starting): clear out cover files
+        beyond the newest COVERS_KEPT, and photos that have left the folder.
+        The cache was never emptied before, so it only ever grew."""
+        await asyncio.sleep(60)
+        while True:
+            try:
+                # only when the folder has been read and has pictures, so an
+                # unreachable media folder doesn't throw away every photo made
+                photo_keys = set(self.photos.by_key) if self.photos.photos else None
+                keep = {self.state["key"]}
+                removed = await asyncio.get_running_loop().run_in_executor(
+                    None, self.cache.prune, photo_keys, keep)
+                if removed:
+                    LOG.info("cache: removed %d old files", removed)
+            except Exception as e:  # noqa: BLE001
+                LOG.warning("cache tidy failed: %s", e)
+            await asyncio.sleep(24 * 3600)
+
+    def status(self):
+        seen = self.frame_seen
+        listing = self.photos.listing()["photos"]
+        return {
+            "version": self.plugin.version,
+            "files": self.plugin.manifest["files"],
+            "plugins": self.plugin.plugins,
+            "uploaded_at": self.plugin.uploaded_at,
+            "frame": None if seen is None else {**seen, "ago_s": round(time.time() - seen["at"])},
+            "frame_starts": [{"why": s["why"], "first": s["first"], "ago_s": round(time.time() - s["at"])}
+                             for s in self.frame_starts[:5]],
+            "frame_dips": self.frame_dips,
+            "now": {"rev": self.rev, **self.state},
+            "photos": {"folder": OPT["photo_folder"], "count": len(listing),
+                       "skipped": len(self.photos.failed), "keys": listing[:24]},
+            "mbta": self.mbta.summary(),
+            "weather": self.weather.summary(),
+            "sky": self.sky.summary(),
+            "auto": self.auto.summary(),
+            "controls": self.controls.summary(),
+            "ha": self.ha_status,
+            "entity_problem": self.entity_problem,
+        }
+
+    async def handle_status(self, _request):
+        return web.json_response(self.status())
+
+    async def handle_panel(self, _request):
+        return web.Response(content_type="text/html", text=PANEL_PAGE)
+
+
+@web.middleware
+async def ingress_only(request, handler):
+    if request.remote not in INGRESS_PEERS:
+        return web.Response(status=403, text="Open this page from Home Assistant's sidebar.")
+    return await handler(request)
+
+
+PREVIEW_PAGE = """<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Art Matrix Bridge</title>
+<style>body{background:#111;color:#ddd;font:15px system-ui;margin:16px;text-align:center}
+img{width:min(90vw,512px);image-rendering:pixelated;background:#000;border-radius:6px}
+p{opacity:.8}</style>
+<h3>Art Matrix Bridge</h3><img id=art alt=""><p id=meta>waiting...</p>
+<script>
+let rev=-1;
+async function loop(){
+  while(true){
+    try{
+      const r=await fetch(`/frame?rev=${rev}&wait=25`);
+      if(r.status===200){
+        rev=+r.headers.get('X-Rev');
+        const b=await r.blob();
+        document.getElementById('art').src=b.size?URL.createObjectURL(b):'';
+        document.getElementById('meta').textContent=
+          `${r.headers.get('X-State')} | ${r.headers.get('X-Artist')} - ${r.headers.get('X-Title')} (rev ${rev})`;
+      }
+    }catch(e){await new Promise(s=>setTimeout(s,2000));}
+  }
+}
+loop();
+</script>"""
+
+
+PANEL_PAGE = """<!doctype html><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>Art Matrix</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f7;--fg:#1c1c1c;--muted:#6b6b6b;--card:#fff;--line:#dcdde1;--ok:#1b7f3b;--bad:#b3261e;--accent:#5b4fd0}
+@media (prefers-color-scheme:dark){:root{--bg:#111;--fg:#e6e6e6;--muted:#9a9a9a;--card:#1c1c1c;--line:#333;--ok:#5bc27a;--bad:#f2867e;--accent:#a99cff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif;margin:0;padding:16px}
+main{max-width:1280px;margin:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:0 0 22px}
+section{min-width:0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+section>:last-child{margin-bottom:0}
+h1{font-size:20px;margin:4px 0 14px}
+h2{font-size:15px;margin:0 0 8px}
+.group{margin:0 0 8px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+p{margin:0 0 10px}
+.muted{color:var(--muted)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+button{font:inherit;padding:9px 16px;border-radius:8px;border:1px solid var(--line);background:var(--fg);color:var(--bg);cursor:pointer}
+button.quiet{background:transparent;color:var(--fg)}
+input[type=file]{max-width:100%;margin:0 0 10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row input[type=file]{flex:1 1 180px;margin:0}
+hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+ul{margin:0 0 10px;padding-left:18px}
+.now{display:flex;gap:14px;align-items:flex-start}
+.now img{flex:none;width:160px;height:160px;image-rendering:pixelated;background:#000;border-radius:6px}
+.now p{margin:0}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0 0 10px}
+dt{color:var(--muted)}dd{margin:0;min-width:0;overflow-wrap:anywhere}
+#thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px}
+#thumbs img{width:100%;height:auto;aspect-ratio:1;image-rendering:pixelated;background:#000;border-radius:4px}
+.tune{display:grid;grid-template-columns:minmax(260px,340px) 1fr;gap:20px;align-items:start}
+@media (max-width:700px){.tune{grid-template-columns:1fr}.now img{width:128px;height:128px}}
+#tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.tv{border:1px solid var(--line);border-radius:8px;padding:8px}
+.tv.on{border-color:var(--ok);box-shadow:0 0 0 2px var(--ok)}
+.tv img{display:block;width:100%;height:auto;aspect-ratio:1;image-rendering:pixelated;background:#000;border-radius:6px;margin:0 0 6px}
+.tv b{display:block}.tv p{margin:2px 0 6px;font-size:13px}
+.tv button{padding:5px 9px;font-size:13px;margin:2px 4px 0 0}
+.wxmap{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+.wxpic{position:relative;flex:none;width:384px;max-width:100%;aspect-ratio:1;background:#08285f;border-radius:8px;overflow:hidden}
+.wxpic img{display:block;width:100%;height:100%;image-rendering:pixelated}
+.wxpic i{position:absolute;left:50%;top:50%;width:9px;height:9px;margin:-4.5px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #000,0 0 10px 4px rgba(255,255,255,.55);animation:wxp 2s ease-in-out infinite}
+@keyframes wxp{50%{opacity:.35}}
+.wxpic span{position:absolute;left:8px;bottom:8px;padding:3px 8px;border-radius:6px;background:rgba(0,0,0,.65);color:#fff;font-size:13px}
+.wxpic span.old{color:#ffbf47}
+.wxpic em{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;font-style:normal;color:#cfd8ea}
+.wxside{flex:1 1 220px;min-width:0}
+.hist{display:grid;grid-template-columns:minmax(260px,1fr) minmax(300px,1.6fr);gap:20px;align-items:start}
+@media (max-width:760px){.hist{grid-template-columns:1fr}}
+a.btn{display:inline-block;font:inherit;font-size:14px;padding:7px 12px;border-radius:8px;border:1px solid var(--line);color:var(--fg);text-decoration:none}
+a.btn:hover{border-color:var(--accent)}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:600;color:var(--muted);font-size:12px}
+td.late{color:var(--bad)}td.early{color:var(--ok)}
+</style>
+<main>
+<h1>Art Matrix</h1>
+
+<p class=group>The frame</p>
+<div class=grid>
+<section>
+  <h2>Now showing</h2>
+  <div class=now><img id=art alt=""><p id=meta class=muted>nothing yet</p></div>
+</section>
+<section>
+  <h2>Versions</h2>
+  <dl>
+    <dt>Frame running</dt><dd><b id=fver>not heard from</b> <span id=fstate class=muted></span></dd>
+    <dt>Uploaded</dt><dd><b id=ver>none yet</b> <span id=when class=muted></span></dd>
+  </dl>
+  <p class=muted id=plist></p>
+  <p class=muted id=fstarts></p>
+</section>
+<section>
+  <h2>Update the frame</h2>
+  <p class=muted>Pick the art_matrix_plugins zip Claude gave you. The frame installs it by itself within seconds and restarts.</p>
+  <form id=f class=row><input type=file id=files name=files multiple accept=".zip,.py,.html,.json,.png">
+  <button>Upload</button></form>
+  <p id=msg></p>
+  <hr>
+  <h2>Auto-updates</h2>
+  <p id=auto class=muted>Off.</p>
+  <ul id=ahist class=muted></ul>
+  <button id=acheck class=quiet style="display:none">Check now</button>
+</section>
+</div>
+
+<p class=group>Modes and Home Assistant</p>
+<div class=grid>
+<section>
+  <h2>Photos mode</h2>
+  <p class=muted>Add pictures in Media &gt; <b id=pfolder>art_matrix</b>. New ones show up within a few minutes.</p>
+  <p id=pcount>No photos yet.</p>
+  <div id=thumbs></div>
+</section>
+<section>
+  <h2>MBTA mode</h2>
+  <p id=mbta class=muted>Not used yet. The add-on asks the MBTA for the map only while the frame shows this mode (the history log below asks for the home stop twice a minute).</p>
+  <hr>
+  <h2>Weather mode</h2>
+  <p id=wx class=muted>Not used yet. The frame's pages read the weather entity only while this mode shows (the history log below reads it every 10 minutes).</p>
+  <hr>
+  <h2>Star map</h2>
+  <p id=sky class=muted>Not used yet.</p>
+</section>
+<section>
+  <h2>Home Assistant controls</h2>
+  <p id=ctl class=muted>Waiting for Home Assistant.</p>
+</section>
+</div>
+
+<p class=group>Weather map</p>
+<section class=wxmap>
+  <div class=wxpic><img id=wximg alt="Radar map round home"><i></i><span id=wxchip hidden></span><em id=wxwait>Making the map...</em></div>
+  <div class=wxside>
+    <p class=muted>The radar map from the frame's Weather mode, three times as big. It's the same 128 x 128 picture, with home in the middle; the frame draws the dot and the time over it too.</p>
+    <p id=wxinfo class=muted></p>
+    <p class=muted>New radar comes every 5 minutes, and this page fetches it while it's open.</p>
+    <p><button class=quiet id=wxreload>Reload the map</button></p>
+  </div>
+</section>
+
+<p class=group>History</p>
+<section class=hist>
+  <div>
+    <h2>Weather and train log</h2>
+    <p id=hinfo class=muted>Starting the log...</p>
+    <dl>
+      <dt>Weather</dt><dd id=hwx>none yet</dd>
+      <dt>Trains</dt><dd id=htr>none yet</dd>
+      <dt>Size</dt><dd id=hsize>-</dd>
+      <dt>File</dt><dd id=hpath class=muted>-</dd>
+    </dl>
+    <p class=muted>Weather every 10 minutes, and every train at the stop: when it was first predicted, what that said, and when it really came and went (to about 30 s). Times in the files are local.</p>
+    <p class=row>
+      <a class=btn href="history/weather.csv" download>Weather CSV</a>
+      <a class=btn href="history/trains.csv" download>Trains CSV</a>
+      <a class=btn href="history/predictions.csv" download>Predictions CSV</a>
+      <a class=btn href="history/history.db" download>Whole database</a>
+    </p>
+  </div>
+  <div>
+    <h2>Latest trains at <span id=hstop>Stony Brook</span></h2>
+    <div class=tbl><table><thead><tr><th>Toward</th><th>First told</th><th>Came</th><th>Left</th><th>Off by</th></tr></thead>
+    <tbody id=hrows><tr><td colspan=5 class=muted>No trains logged yet.</td></tr></tbody></table></div>
+    <p id=hlate class=muted></p>
+  </div>
+</section>
+
+<p class=group>Cover tuning</p>
+<section class=tune>
+  <div>
+    <p class=muted>Shows one cover several ways, at the frame's 128 x 128, so you can pick what looks best on the LEDs. Covers are made with: <b id=tusing>the add-on's settings</b>.</p>
+    <p><button id=tstart>Test the playing cover</button></p>
+    <p class=muted>Or test a picture of your own:</p>
+    <input type=file id=tfile accept="image/*">
+    <p id=tmsg></p>
+    <p><button class=quiet id=treset hidden>Back to the add-on's settings</button></p>
+  </div>
+  <div id=tbox hidden>
+    <p class=muted id=tname></p>
+    <p class=muted>The frame shows them as you pick them here (tap a picture), or step through them with the remote's round arrows; each name pops up on the frame. The test ends by itself after 15 minutes.</p>
+    <p><b id=tframe></b></p>
+    <p><button id=tstop>Stop the test: back to what's playing</button></p>
+    <div id=tgrid></div>
+  </div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+function esc(t){return String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function ago(s){if(s<90)return s+' s ago';if(s<5400)return Math.round(s/60)+' min ago';return Math.round(s/3600)+' h ago';}
+async function refresh(){
+  try{
+    const s=await (await fetch('status')).json();
+    $('ver').textContent=s.version||'none yet';
+    $('when').textContent=s.uploaded_at?'('+ago(Math.round(Date.now()/1000-s.uploaded_at))+')':'';
+    $('plist').textContent=s.plugins.length?'Plugins: '+s.plugins.join(', '):'';
+    const f=s.frame;
+    if(f){
+      const same=f.version===s.version;
+      $('fver').textContent=f.version;
+      $('fver').className=same?'ok':'';
+      const st={downloading:'downloading',trial:'checking the new version',failed:'last update failed, old version kept'}[f.update]||'';
+      $('fstate').textContent=[same?'up to date':(st||'update pending'),'seen '+ago(f.ago_s)].join(', ');
+    }
+    const fs=s.frame_starts||[];
+    $('fstarts').textContent=(fs.length?fs.map(x=>(x.first?'Running when the add-on started; its last start: ':'Restarted '+ago(x.ago_s)+': ')+x.why).join('. ')+'.':'')
+      +(s.frame_dips?` Its power supply has dipped ${s.frame_dips} time${s.frame_dips>1?'s':''} since it started (the panel blanks when it does).`:'');
+    const ph=s.photos;
+    $('pfolder').textContent=ph.folder;
+    $('pcount').textContent=ph.count?`${ph.count} photo${ph.count>1?'s':''}`+(ph.skipped?`, ${ph.skipped} couldn't be read`:''):'No photos yet.';
+    const want=ph.keys.join();
+    if($('thumbs').dataset.k!==want){$('thumbs').dataset.k=want;
+      $('thumbs').innerHTML=ph.keys.map(k=>`<img src="photo/${k}.jpg" alt="">`).join('');}
+    const m=s.mbta;
+    if(m.frame_asked_s_ago!==null)$('mbta').textContent=(m.status==='ok'?`${m.trains} trains, updated ${ago(m.updated_s_ago)}`:m.status)
+      +`. MBTA calls in the last minute: ${m.calls_last_minute} (limit 20 without a key).`;
+    const w=s.weather;
+    $('wx').textContent=w.asked_ago_s===null?`Entity: ${w.entity||'not set'}. Not used yet.`:`${w.status}. Frame last asked ${ago(w.asked_ago_s)}.`;
+    const k=s.sky;
+    $('sky').textContent=k.asked_ago_s===null?`Place: ${k.where}. Not used yet.`:`Sky over ${k.status}. Frame last asked ${ago(k.asked_ago_s)}.`;
+    const a=s.auto;
+    if(!a.enabled){$('auto').textContent='Off. Switch on auto_update in the add-on’s Configuration tab and the frame gets new plugins from your home portal by itself.';$('auto').className='muted';}
+    else{$('auto').textContent=a.result+(a.ok&&a.source?` Read from ${a.source.split('/')[2]}.`:'')+(a.checked_ago_s===null?'':` Checked ${ago(a.checked_ago_s)}, every ${a.minutes} min.`);
+      $('auto').className=a.ok===false?'bad':'muted';}
+    $('acheck').style.display=a.enabled?'':'none';
+    const hist=a.history.map(h=>`<li>Release ${h.release}, installed ${ago(h.ago_s)}${h.notes?': '+esc(h.notes):''}</li>`).join('');
+    if($('ahist').innerHTML!==hist)$('ahist').innerHTML=hist;
+    const c=s.controls;
+    if(c.error){$('ctl').textContent=c.error+'. The README shows how to make them by hand.';$('ctl').className='bad';}
+    else if(c.ready){$('ctl').textContent='Ready: Art Matrix mode, brightness, auto dim, screen and MBTA stop are in Settings > Devices & services > Helpers.'
+      +(s.frame?'':' Waiting for the frame to check in.');$('ctl').className='muted';}
+    else{$('ctl').textContent=s.ha;$('ctl').className=/refused|no Home Assistant token|isn't in/.test(s.ha)?'bad':'muted';}
+    const n=s.now;
+    $('meta').textContent=s.entity_problem||(n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`);
+    if(n.key!=='none')$('art').src='art/'+n.key+'.jpg';else $('art').removeAttribute('src');
+  }catch(e){}
+}
+$('f').onsubmit=async e=>{
+  e.preventDefault();
+  const fd=new FormData();for(const file of $('files').files)fd.append('files',file,file.name);
+  if(!$('files').files.length){$('msg').textContent='Choose the zip first.';return;}
+  $('msg').textContent='Uploading...';$('msg').className='muted';
+  try{
+    const r=await (await fetch('upload',{method:'POST',body:fd})).json();
+    if(r.ok){$('msg').textContent=r.changed?'Uploaded '+r.version+'. The frame will pick it up now.':'Same files as before, nothing to do.';$('msg').className='ok';}
+    else{$('msg').textContent='Not uploaded: '+r.error;$('msg').className='bad';}
+  }catch(err){$('msg').textContent='Upload failed: '+err;$('msg').className='bad';}
+  refresh();
+};
+$('acheck').onclick=async()=>{$('acheck').disabled=true;
+  try{await fetch('autoupdate/check',{method:'POST'});}catch(e){}
+  $('acheck').disabled=false;refresh();};
+let tgen=null;
+function kb(n){return (n/1024).toFixed(1)+' KB';}
+function drawTest(r){
+  $('tusing').textContent=r.using;
+  $('treset').hidden=r.using==="the add-on's settings";
+  const t=r.test;$('tbox').hidden=!t;if(!t)return;
+  $('tname').textContent='Testing: '+t.name;
+  const sig=t.name+t.variants.length+t.gen;
+  if($('tgrid').dataset.k!==sig){$('tgrid').dataset.k=sig;
+    $('tgrid').innerHTML=t.variants.map((v,i)=>`<div class=tv id=tv${i}><img data-a=show data-i=${i} style="cursor:pointer" src="test/${i}.img?g=${t.gen}" alt=""><b>${v.label}</b><p class=muted>${v.desc}. ${v.format==='png'?'PNG':'JPEG'}, ${kb(v.bytes)}</p><button data-a=show data-i=${i}>Show on frame</button><button class=quiet data-a=use data-i=${i}>Use this</button></div>`).join('');}
+  t.variants.forEach((v,i)=>$('tv'+i).classList.toggle('on',t.showing===i));
+  $('tstop').hidden=t.showing===null;
+  $('tframe').textContent=r.frame||(t.showing===null&&r.ended?`Test ended (${r.ended}). The frame is back on what's playing; tap a picture to show it again.`:'');
+}
+async function act(action,i,file){
+  const fd=new FormData();fd.append('action',action);if(i!==undefined)fd.append('i',i);
+  if(file)fd.append('file',file,file.name);
+  if(action==='start'||action==='picture'){$('tmsg').textContent='Making the versions...';$('tmsg').className='muted';}
+  try{
+    const r=await (await fetch('test',{method:'POST',body:fd})).json();
+    if(!r.ok){$('tmsg').textContent=r.error;$('tmsg').className='bad';return;}
+    $('tmsg').textContent=action==='use'?'Saved. Covers and photos are made this way from now on.':action==='reset'?"Back to the add-on's settings.":'';
+    $('tmsg').className='ok';drawTest(r);
+  }catch(err){$('tmsg').textContent='Failed: '+err;$('tmsg').className='bad';}
+}
+$('tstart').onclick=()=>act('start');
+$('tfile').onchange=()=>{if($('tfile').files.length)act('picture',undefined,$('tfile').files[0]);};
+$('tstop').onclick=()=>act('stop');
+$('treset').onclick=()=>act('reset');
+$('tgrid').onclick=e=>{const b=e.target.closest('[data-a]');if(b)act(b.dataset.a,b.dataset.i);};
+let wxrev=-1;
+function hm12(h,m){return `${h%12||12}:${String(m).padStart(2,'0')} ${h<12?'AM':'PM'}`;}
+async function refreshMap(force){
+  try{
+    const i=await (await fetch('weather/map',{cache:'no-store'})).json();
+    if(!i.on){$('wxwait').textContent='The map is off: switch on weather_map in the add-on’s Configuration tab.';$('wxwait').hidden=false;$('wxinfo').textContent='';return;}
+    if(!i.ok){$('wxwait').textContent=i.status||'Making the map...';$('wxwait').hidden=!!$('wximg').getAttribute('src');}
+    const parts=[];
+    if(i.hm){const old=i.age_min>=30;
+      $('wxchip').textContent=old?`Radar ${i.age_min} min old`:'Radar '+hm12(i.hm[0],i.hm[1]);
+      $('wxchip').className=old?'old':'';$('wxchip').hidden=false;
+      parts.push(`Radar from ${hm12(i.hm[0],i.hm[1])}, ${i.age_min} min ago.`);}
+    if(i.ok)parts.push(i.rain>0?`Rain or snow on ${Math.max(1,Math.round(i.rain*100))}% of the map.`:'No rain or snow on the map (the frame says “No rain nearby”).');
+    if(i.status&&i.ok)parts.push(i.status+'.');
+    $('wxinfo').textContent=parts.join(' ');$('wxinfo').className='muted';
+    if(i.ok&&(i.rev!==wxrev||force)){
+      wxrev=i.rev;
+      const r=await fetch('weather/map.png?r='+i.rev+'&t='+Date.now(),{cache:'no-store'});
+      if(r.ok){$('wximg').src=URL.createObjectURL(await r.blob());$('wxwait').hidden=true;}
+    }
+  }catch(e){$('wxinfo').textContent='Couldn’t reach the add-on: '+e;$('wxinfo').className='bad';}
+}
+$('wxreload').onclick=()=>refreshMap(true);
+async function refreshTest(){try{drawTest(await (await fetch('test')).json());}catch(e){}}
+function clock(t){if(!t)return '-';const d=new Date(t*1000);return hm12(d.getHours(),d.getMinutes());}
+function mins(s){const m=Math.round(s/60);return m===0?'on time':m>0?`${m} min late`:`${-m} min early`;}
+function mb(n){return n<1e6?(n/1024).toFixed(0)+' KB':(n/1e6).toFixed(1)+' MB';}
+async function refreshHistory(){
+  try{
+    const h=await (await fetch('history',{cache:'no-store'})).json();
+    if(!h.on){$('hinfo').textContent='Not logging: '+(h.problem||'starting');$('hinfo').className=h.problem?'bad':'muted';return;}
+    $('hinfo').textContent=(h.since?'Logging since '+new Date(h.since*1000).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'})+'.':'Logging.')+(h.note?' '+h.note+'.':'');
+    $('hinfo').className='muted';
+    const w=h.weather,t=h.trains;
+    $('hwx').textContent=(w.rows??0).toLocaleString()+' readings'+(w.status==='ok'&&w.last?`, last ${ago(w.ago_s)}: ${w.last.condition}, ${w.last.temp}${w.last.unit}`:w.status==='ok'?'':` (${w.status})`);
+    $('htr').textContent=(t.rows??0).toLocaleString()+' trains, '+(t.predictions??0).toLocaleString()+' prediction changes'+(t.status==='ok'?`, ${t.due} due now`:` (${t.status})`);
+    $('hsize').textContent=mb(h.size)+(h.per_year_mb!==null?`, about ${h.per_year_mb} MB a year at this rate`:', about 60 to 80 MB a year');
+    $('hpath').textContent=h.path;
+    $('hstop').textContent=h.stop;
+    const rows=t.recent.map(r=>{
+      const real=r.arrived||r.departed,off=real&&r.first_pred?real-r.first_pred:null;
+      const cls=off===null?'':off>=120?'late':off<=-60?'early':'';
+      const lead=r.first_pred&&r.first_seen?Math.round((r.first_pred-r.first_seen)/60):null;
+      const said=r.outcome==='departed'?clock(r.first_pred)+(lead!==null?` <span class=muted>(${lead} min ahead)</span>`:''):r.outcome;
+      return `<tr><td>${esc(r.headsign||(r.direction?'Oak Grove':'Forest Hills'))}</td><td>${said}</td><td>${clock(r.arrived)}</td><td>${clock(r.departed)}</td><td class=${cls}>${off===null?'-':mins(off)}</td></tr>`;}).join('');
+    $('hrows').innerHTML=rows||'<tr><td colspan=5 class=muted>No trains logged yet.</td></tr>';
+    $('hlate').textContent=t.late_n?`Last 7 days: trains first predicted 10 or more minutes out came ${mins(t.late_avg_s).replace('on time','right on time')} on average (${t.late_n} trains).`:'';
+  }catch(e){$('hinfo').textContent='Couldn’t reach the add-on: '+e;$('hinfo').className='bad';}
+}
+refreshHistory();setInterval(()=>{if(!document.hidden)refreshHistory();},30000);
+refresh();refreshTest();refreshMap();setInterval(refresh,3000);setInterval(refreshTest,1000);
+setInterval(()=>{if(!document.hidden)refreshMap();},20000);
+</script>"""
+
+
+async def main():
+    session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
+    bridge = Bridge(session)
+
+    app = web.Application()
+    app.router.add_get("/", bridge.handle_index)
+    app.router.add_get("/frame", bridge.handle_frame)
+    app.router.add_get("/art/{key}.jpg", bridge.handle_art)
+    app.router.add_get("/now", bridge.handle_now)
+    app.router.add_get("/photos", bridge.handle_photo_list)
+    app.router.add_get("/photo/{key}.jpg", bridge.handle_photo)
+    app.router.add_get("/mbta", bridge.handle_mbta)
+    app.router.add_get("/weather", bridge.handle_weather)
+    app.router.add_get("/weather/map.png", bridge.handle_weather_map)
+    app.router.add_get("/sky", bridge.handle_sky)
+    app.router.add_get("/plugin/manifest", bridge.handle_manifest)
+    app.router.add_get("/plugin/file/{plugin}/{name}", bridge.handle_plugin_file)
+
+    panel = web.Application(middlewares=[ingress_only], client_max_size=16 * 1024 * 1024)
+    panel.router.add_get("/", bridge.handle_panel)
+    panel.router.add_post("/upload", bridge.handle_upload)
+    panel.router.add_get("/status", bridge.handle_status)
+    panel.router.add_get("/weather/map.png", bridge.handle_panel_map)
+    panel.router.add_get("/weather/map", bridge.handle_panel_map_info)
+    panel.router.add_get("/history", bridge.handle_history)
+    panel.router.add_get("/history/history.db", bridge.handle_history_db)
+    panel.router.add_get("/history/{table}.csv", bridge.handle_history_csv)
+    panel.router.add_post("/autoupdate/check", bridge.handle_autoupdate_check)
+    panel.router.add_get("/test", bridge.handle_test)
+    panel.router.add_post("/test", bridge.handle_test)
+    panel.router.add_get("/test/{i}.img", bridge.handle_test_image)
+    panel.router.add_get("/art/{key}.jpg", bridge.handle_art)
+    panel.router.add_get("/photo/{key}.jpg", bridge.handle_photo)
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", 8099).start()
+    panel_runner = web.AppRunner(panel, access_log=None)
+    await panel_runner.setup()
+    await web.TCPSite(panel_runner, "0.0.0.0", 8100).start()
+    LOG.info("Home Assistant token: %s", f"found in {TOKEN_FROM}, {len(TOKEN)} characters"
+             if TOKEN else "MISSING (looked in the environment and /run/s6/container_environment)")
+    LOG.info("listening on :8099 (frame) and :8100 (Home Assistant sidebar)")
+    if bridge.plugin.version:
+        LOG.info("offering plugin %s", bridge.plugin.version)
+    spawn(bridge.photos.keep_up())
+    spawn(bridge.housekeeping())
+    spawn(bridge.auto.run())
+    spawn(bridge.history.run())
+    await bridge.watch_home_assistant()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

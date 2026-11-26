@@ -1,0 +1,13 @@
+ARG BUILD_FROM
+FROM ${BUILD_FROM}
+
+# Pillow wheels need these at runtime on Alpine
+RUN apk add --no-cache jpeg zlib libwebp
+# the history log (history.py): SQLite, and time zones for its local times
+RUN apk add --no-cache sqlite-libs tzdata
+
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
+COPY autoupdate.py bridge.py controls.py history.py mbta.py photos.py tune.py sky.py updates.py weather.py wxmap.py wxmap_base.png wxmap_base_coast.png /app/
+CMD ["python3", "-u", "/app/bridge.py"]

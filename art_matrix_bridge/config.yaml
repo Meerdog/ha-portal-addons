@@ -1,0 +1,69 @@
+name: Art Matrix Bridge
+version: "0.6.9"
+slug: art_matrix_bridge
+description: Sends the WiiM's album art to the Pimoroni Art Matrix as a 128x128 image, the moment it changes.
+url: https://github.com/Meerdog/ha-portal-addons
+arch: [amd64, aarch64]
+init: false
+startup: application
+boot: auto
+homeassistant_api: true
+ingress: true
+ingress_port: 8100
+panel_icon: mdi:image-frame
+panel_title: Art Matrix
+map:
+  - type: media
+    read_only: false
+  - type: share
+    read_only: false
+ports:
+  8099/tcp: 8099
+ports_description:
+  8099/tcp: Art Matrix frame endpoint
+options:
+  media_player: media_player.wiim_ultra
+  art_size: 128
+  jpeg_quality: 92
+  sharpen: 60
+  saturation: 1.08
+  frame_token: ""
+  photo_folder: art_matrix
+  photo_fit: crop
+  mbta_api_key: ""
+  cover_settle_s: 4
+  weather_entity: weather.forecast_home
+  weather_alerts: true
+  weather_map: true
+  starmap_latitude: ""
+  starmap_longitude: ""
+  history: true
+  history_stop: Stony Brook
+  auto_update: false
+  auto_update_url: ""
+  auto_update_minutes: 5
+  auto_update_cf_client_id: ""
+  auto_update_cf_client_secret: ""
+schema:
+  media_player: str
+  art_size: int(32,256)
+  jpeg_quality: int(50,100)
+  sharpen: int(0,200)
+  saturation: float(0.5,2.0)
+  frame_token: str
+  photo_folder: str
+  photo_fit: list(crop|fit)
+  mbta_api_key: str?
+  cover_settle_s: float(0,30)?
+  weather_entity: str?
+  weather_alerts: bool?
+  weather_map: bool?
+  starmap_latitude: str?
+  starmap_longitude: str?
+  history: bool?
+  history_stop: str?
+  auto_update: bool
+  auto_update_url: str?
+  auto_update_minutes: int(1,1440)?
+  auto_update_cf_client_id: str?
+  auto_update_cf_client_secret: password?
