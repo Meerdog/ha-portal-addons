@@ -42,6 +42,13 @@ only signed-in Home Assistant users can upload)
   GET  /history               the log's counts, latest readings and trains
   GET  /history/<table>.csv   weather, trains or predictions (?days=N)
   GET  /history/history.db    a copy of the whole log
+  GET  /schedule              time-of-day schedules and what they're doing
+  POST /schedule              {"slots": [...], "enabled": bool} replaces them
+
+Schedules (see schedule.py): between two times on chosen days, show a mode, set
+the brightness and switch the screen on or off, for example screen on at 8:00
+with Weather and off at 9:30. The knob, the remote or a new album still win
+during a slot; at its end the rest goes back.
 
 Home Assistant controls (see controls.py): the add-on makes helpers for the
 frame's mode, brightness, auto dim, screen and MBTA stop, and passes changes
@@ -65,7 +72,7 @@ import aiohttp
 from aiohttp import web
 
 import tune
-from controls import Controls, HaLink, spawn
+from controls import Controls, HaLink, friendly, spawn
 from mbta import Mbta
 from photos import PhotoLibrary
 from updates import PluginStore, UploadError, unpack
@@ -74,6 +81,8 @@ from wxmap import RadarMap
 from sky import Sky
 from autoupdate import AutoUpdate
 from history import History
+from schedule import Scheduler, ScheduleError
+from weather import _zone
 
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -296,6 +305,12 @@ class ArtCache:
                 LOG.warning("couldn't write cache: %s", e)
 
 
+# what the frame usually has, offered on the schedule page until it reports its own list
+USUAL_MODES = ["wiim_art", "nate_weather", "nate_mbta", "nate_photos", "nate_tessellate",
+               "nate_metamorph", "nate_starmap", "nate_aquarium", "nate_zen", "nate_jungle",
+               "nate_train", "nate_station"]
+
+
 class Bridge:
     def __init__(self, session):
         self.session = session
@@ -331,6 +346,7 @@ class Bridge:
                                OPT.get("history_stop") or "Stony Brook")
         self.sky = Sky(session, SUPERVISOR, TOKEN, OPT.get("starmap_latitude"), OPT.get("starmap_longitude"))
         self.controls = Controls(self.wake_frame)
+        self.schedule = Scheduler(self.controls, self.local_zone)
         self.auto = AutoUpdate(session, self.plugin, self.plugin_changed, OPT.get("auto_update"),
                                OPT.get("auto_update_url") or "", OPT.get("auto_update_minutes") or 5,
                                cf_id=OPT.get("auto_update_cf_client_id") or "",
@@ -947,6 +963,39 @@ class Bridge:
             "Content-Disposition": f'attachment; filename="art-matrix-history-{stamp}.db"',
             "Cache-Control": "no-store"})
 
+    # ---- schedules (sidebar page only) ------------------------------------------
+
+    def local_zone(self):
+        """Home Assistant's time zone (read with its location), else Boston's."""
+        w = self.weather
+        if w.home is None and time.time() - w.home_at > 600:
+            spawn(w._read_home())
+        return w._tz() or _zone("America/New_York")
+
+    def schedule_view(self):
+        c = self.controls
+        names = c.modes or USUAL_MODES   # before the frame has listed its rotation
+        modes = [{"name": m, "label": friendly(m)} for m in names]
+        return {**self.schedule.summary(), "modes": modes,
+                "labels": {m: friendly(m) for m in set(c.modes) | {s["mode"] for s in self.schedule.slots if s.get("mode")}}}
+
+    async def handle_schedule(self, request):
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                return web.json_response({"ok": False, "error": "that wasn't JSON"}, status=400)
+            if not isinstance(body, dict):
+                return web.json_response({"ok": False, "error": "that wasn't a schedule"}, status=400)
+            try:
+                slots = body.get("slots", self.schedule.slots)
+                self.schedule.replace(slots, body.get("enabled"))
+            except ScheduleError as e:
+                return web.json_response({"ok": False, "error": str(e)}, status=400)
+            await self.schedule.step()   # a slot that covers now starts straight away
+            return web.json_response({"ok": True, **self.schedule_view()}, headers={"Cache-Control": "no-store"})
+        return web.json_response(self.schedule_view(), headers={"Cache-Control": "no-store"})
+
     # ---- star map ---------------------------------------------------------------
 
     async def handle_sky(self, request):
@@ -1033,6 +1082,7 @@ class Bridge:
             "sky": self.sky.summary(),
             "auto": self.auto.summary(),
             "controls": self.controls.summary(),
+            "schedule": self.schedule.summary(),
             "ha": self.ha_status,
             "entity_problem": self.entity_problem,
         }
@@ -1134,6 +1184,26 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
 th{font-weight:600;color:var(--muted);font-size:12px}
 td.late{color:var(--bad)}td.early{color:var(--ok)}
+.sched{display:grid;grid-template-columns:minmax(240px,1fr) minmax(300px,2fr);gap:20px;align-items:start}
+@media (max-width:760px){.sched{grid-template-columns:1fr}}
+.switch{display:flex;gap:10px;align-items:center;margin:0 0 10px;font-weight:600}
+.switch input{width:22px;height:22px;margin:0}
+#slots{display:grid;gap:10px;margin:0 0 12px}
+.slot{border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:10px}
+.slot.live{border-color:var(--ok);box-shadow:0 0 0 2px var(--ok)}
+.slot.off{opacity:.55}
+.slot .top{display:flex;gap:8px;align-items:center}
+.slot select,.slot input[type=time]{font:inherit;font-size:16px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);min-width:0}
+.slot .top select{flex:1 1 auto}
+.slot .times{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.slot .times input{flex:1 1 120px}
+.slot .opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;max-width:360px}
+.days button{min-width:0;padding:9px 0;font-size:14px;background:transparent;color:var(--fg)}
+.days button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.slot .x{padding:8px 12px;background:transparent;color:var(--bad)}
+.slot label.on{display:flex;gap:6px;align-items:center;font-size:14px;color:var(--muted)}
+.slot .tag{font-size:13px;color:var(--ok)}
 </style>
 <main>
 <h1>Art Matrix</h1>
@@ -1166,6 +1236,21 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <button id=acheck class=quiet style="display:none">Check now</button>
 </section>
 </div>
+
+<p class=group>Schedule</p>
+<section class=sched>
+  <div>
+    <label class=switch><input type=checkbox id=son checked> Schedules on</label>
+    <p id=snow>Loading...</p>
+    <p class=muted>A slot can pick a mode (kept on screen), set the brightness and switch the screen on or off. Anything you change during a slot, with the knob, the remote or a new album, wins for the rest of it. When the slot ends, the rest goes back: the mode and brightness to what they were, the screen off (or back on).</p>
+    <p id=slast class=muted></p>
+  </div>
+  <div>
+    <div id=slots></div>
+    <p class=row><button class=quiet id=sadd>Add a slot</button><button id=ssave disabled>Save</button></p>
+    <p id=smsg></p>
+  </div>
+</section>
 
 <p class=group>Modes and Home Assistant</p>
 <div class=grid>
@@ -1393,6 +1478,83 @@ async function refreshHistory(){
     $('hlate').textContent=t.late_n?`Last 7 days: trains first predicted 10 or more minutes out came ${mins(t.late_avg_s).replace('on time','right on time')} on average (${t.late_n} trains).`:'';
   }catch(e){$('hinfo').textContent='Couldn’t reach the add-on: '+e;$('hinfo').className='bad';}
 }
+const DAYS=['M','T','W','T','F','S','S'],DAYN=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+const BRIS=[5,10,15,20,30,40,50,60,70,80,90,100];
+const SCREENS=[['','Screen: leave as is'],['on','Screen on at the start, off at the end'],['off','Screen off during the slot, on after']];
+let sch=null,sdirty=false,sedit=[];
+function t12(hm){if(!hm)return '';const [h,m]=hm.split(':').map(Number);return hm12(h,m);}
+function label(m){return !m||m==='auto'?'Automatic':(sch&&sch.labels[m])||m;}
+function says(set){const p=[];if(set.scr===true)p.push('screen on');if(set.scr===false)p.push('screen off');
+  if(set.mode)p.push(label(set.mode));if(set.bri!=null)p.push(set.bri+'% brightness');return p.join(', ');}
+function backText(set,before,skip){const back=[];let scr='';
+  for(const f of Object.keys(set)){if(skip.includes(f))continue;
+    if(f==='scr')scr=set.scr?'the screen turns off':'the screen comes back on';
+    else if(f==='mode')back.push(label((before.mode)||'auto'));
+    else if(before.bri!=null)back.push(before.bri+'% brightness');}
+  const p=[];if(back.length)p.push('back to '+back.join(' and '));if(scr)p.push(scr);return p.join(', and ');}
+const FN={mode:'mode',bri:'brightness',scr:'screen'};
+function drawSlots(){
+  const live=sch&&sch.running?sch.running.id:null;
+  const modes=sch?sch.modes:[];
+  $('slots').innerHTML=sedit.length?sedit.map((x,i)=>{
+    const opts=[{name:'',label:'Mode: leave as is'},...(modes.some(m=>m.name===x.mode)||!x.mode?modes:[{name:x.mode,label:label(x.mode)+' (not on the frame now)'},...modes])];
+    const bris=BRIS.includes(+x.bri)||x.bri==null?BRIS:[+x.bri,...BRIS].sort((a,b)=>a-b);
+    return `<div class="slot${x.id===live&&!sdirty?' live':''}${x.on?'':' off'}" data-i=${i}>
+      <div class=top><select data-f=mode aria-label="Mode">${opts.map(m=>`<option value="${esc(m.name)}"${m.name===(x.mode||'')?' selected':''}>${esc(m.label)}</option>`).join('')}</select>
+      <button class=x data-f=del aria-label="Remove this slot">Remove</button></div>
+      <div class=times><input type=time data-f=start value="${x.start}" aria-label="Starts"><span class=muted>to</span><input type=time data-f=end value="${x.end}" aria-label="Ends"></div>
+      <div class=opts><select data-f=screen aria-label="Screen">${SCREENS.map(([v,t])=>`<option value="${v}"${v===(x.screen||'')?' selected':''}>${t}</option>`).join('')}</select>
+      <select data-f=bri aria-label="Brightness"><option value=""${x.bri==null?' selected':''}>Brightness: leave as is</option>${bris.map(b=>`<option value=${b}${+x.bri===b&&x.bri!=null?' selected':''}>Brightness ${b}%</option>`).join('')}</select></div>
+      <div class=days>${DAYS.map((d,j)=>`<button type=button data-f=day data-d=${j} class="${x.days.includes(j)?'on':''}" aria-label="${DAYN[j]}" aria-pressed=${x.days.includes(j)}>${d}</button>`).join('')}</div>
+      <label class=on><input type=checkbox data-f=on${x.on?' checked':''}> On${x.end<=x.start&&x.end?' · runs past midnight':''}${x.id===live&&!sdirty?' <span class=tag>· running now</span>':''}</label>
+    </div>`;}).join(''):'<p class=muted>No slots yet. Add one, for example the screen on at 8:00 AM with Weather, and off at 9:30.</p>';
+  $('ssave').disabled=!sdirty;
+}
+function drawSched(){
+  if(!sch)return;
+  $('son').checked=sch.enabled;
+  const r=sch.running,n=sch.next;let t;
+  if(!sch.enabled)t='Schedules are off. The frame works as usual.';
+  else if(r){const b=backText(r.set,r.before,r.changed);
+    t=`Running until ${t12(r.ends)}: ${says(r.set)}.`+(r.changed.length?` You changed the ${r.changed.map(f=>FN[f]).join(' and ')} since, so the schedule leaves ${r.changed.length>1?'those':'that'} alone.`:'')+(b?` Then ${b}.`:'');}
+  else if(n)t=`Next: ${says(n.set)}, ${n.today?'today':n.tomorrow?'tomorrow':'on '+DAYN[['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].indexOf(n.day)]} at ${t12(n.start)}.`;
+  else t=sch.slots.length?'No slot is due in the next week.':'Nothing scheduled.';
+  $('snow').textContent=t;
+  const L=sch.last;
+  let lt='';
+  if(L&&L.what==='start')lt=`Last: a slot started at ${t12(L.at)} (${says(L.set)}).`;
+  else if(L){const bk=L.back||{},parts=[];
+    if('mode' in bk||'bri' in bk)parts.push('back to '+[('mode' in bk)?label(bk.mode):'',('bri' in bk)?bk.bri+'% brightness':''].filter(Boolean).join(' and '));
+    if('scr' in bk)parts.push(bk.scr?'screen back on':'screen off');
+    lt=`Last: a slot ended at ${t12(L.at)}`+(parts.length?': '+parts.join(', '):'')+'.'
+      +((L.kept||[]).length?` You'd changed the ${L.kept.map(f=>FN[f]).join(' and ')}, so ${L.kept.length>1?'they':'it'} stayed.`:'');}
+  $('slast').textContent=lt;
+  if(!sdirty){sedit=sch.slots.map(x=>({...x,days:[...x.days]}));}
+  drawSlots();
+}
+async function refreshSched(){try{sch=await (await fetch('schedule',{cache:'no-store'})).json();drawSched();}catch(e){}}
+async function saveSched(extra){
+  $('smsg').textContent='Saving...';$('smsg').className='muted';
+  try{
+    const r=await (await fetch('schedule',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slots:sedit,enabled:$('son').checked,...(extra||{})})})).json();
+    if(!r.ok){$('smsg').textContent='Not saved: '+r.error;$('smsg').className='bad';return;}
+    sch=r;sdirty=false;$('smsg').textContent='Saved.';$('smsg').className='ok';drawSched();
+  }catch(err){$('smsg').textContent='Not saved: '+err;$('smsg').className='bad';}
+}
+function touch(){sdirty=true;$('smsg').textContent='Not saved yet.';$('smsg').className='muted';drawSlots();}
+$('slots').addEventListener('click',e=>{const b=e.target.closest('button[data-f]');if(!b)return;
+  const x=sedit[+b.closest('.slot').dataset.i];
+  if(b.dataset.f==='del')sedit.splice(sedit.indexOf(x),1);
+  else{const d=+b.dataset.d,k=x.days.indexOf(d);if(k>=0){if(x.days.length>1)x.days.splice(k,1);}else{x.days.push(d);x.days.sort();}}
+  touch();});
+$('slots').addEventListener('change',e=>{const el=e.target,f=el.dataset.f;if(!f)return;
+  const x=sedit[+el.closest('.slot').dataset.i];
+  if(f==='on')x.on=el.checked;else if(f==='bri')x.bri=el.value===''?null:+el.value;else x[f]=el.value;touch();});
+$('sadd').onclick=()=>{const m=sch&&sch.modes.find(m=>m.name==='nate_weather');
+  sedit.push({id:'',mode:m?m.name:'',bri:null,screen:'on',start:'08:00',end:'09:30',days:[0,1,2,3,4,5,6],on:true});touch();};
+$('ssave').onclick=()=>saveSched();
+$('son').onchange=()=>saveSched(sdirty?{}:{slots:sch.slots});
+refreshSched();setInterval(()=>{if(!document.hidden)refreshSched();},15000);
 refreshHistory();setInterval(()=>{if(!document.hidden)refreshHistory();},30000);
 refresh();refreshTest();refreshMap();setInterval(refresh,3000);setInterval(refreshTest,1000);
 setInterval(()=>{if(!document.hidden)refreshMap();},20000);
@@ -1427,6 +1589,8 @@ async def main():
     panel.router.add_get("/history/history.db", bridge.handle_history_db)
     panel.router.add_get("/history/{table}.csv", bridge.handle_history_csv)
     panel.router.add_post("/autoupdate/check", bridge.handle_autoupdate_check)
+    panel.router.add_get("/schedule", bridge.handle_schedule)
+    panel.router.add_post("/schedule", bridge.handle_schedule)
     panel.router.add_get("/test", bridge.handle_test)
     panel.router.add_post("/test", bridge.handle_test)
     panel.router.add_get("/test/{i}.img", bridge.handle_test_image)
@@ -1448,6 +1612,7 @@ async def main():
     spawn(bridge.housekeeping())
     spawn(bridge.auto.run())
     spawn(bridge.history.run())
+    spawn(bridge.schedule.run())
     await bridge.watch_home_assistant()
 
 

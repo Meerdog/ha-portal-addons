@@ -223,6 +223,21 @@ class Controls:
         self.rev += 1
         spawn(self.notify())
 
+    async def pick(self, field, value):
+        """Set mode ("auto" or a plugin name), bri (5-100) or scr (True = on)
+        from the add-on itself (the schedule), as if it were changed in Home
+        Assistant: the frame hears at once and the helper follows."""
+        if value is None or value == self.desired[field]:
+            return
+        LOG.info("schedule set %s to %s", field, value)
+        self.desired[field] = value
+        self.rev += 1
+        spawn(self.notify())
+        await self.set_helper(field)
+
+    async def pick_mode(self, value):
+        await self.pick("mode", value or None)
+
     async def _call_service(self, domain, service, entity, **data):
         if self.link is None or not self.ready:
             return

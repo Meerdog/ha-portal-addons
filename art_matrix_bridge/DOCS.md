@@ -6,7 +6,16 @@ radar map, the star map, and new frame plugins. It also logs the weather and the
 at the home stop to a small database for later analysis. It never sends the WiiM a command.
 
 Open **Art Matrix** in Home Assistant's sidebar for the frame's status, plugin uploads,
-the weather map, cover tuning and the history log (with CSV and database downloads).
+the weather map, cover tuning, schedules and the history log (with CSV and database downloads).
+
+## Schedules
+On the sidebar page, a slot runs between two times on the days you pick. It can show a
+mode (kept on screen), set the brightness and switch the screen on or off: for example
+the screen on at 8:00 with Weather at 60 %, and off at 9:30. Anything you change during a
+slot (the knob, the remote, the Home Assistant helpers, a new album) wins for the rest of
+it. When the slot ends, each setting it still holds goes back: the mode and brightness to
+what they were, the screen off (or back on, for a slot that turns it off). Slots can run
+past midnight. They're kept in the add-on's own data, in Home Assistant's time zone.
 
 ## Options
 - `media_player`: the WiiM's entity.

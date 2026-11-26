@@ -33,7 +33,7 @@ HOME_EVERY_S = 6 * 3600
 BACKOFF_S = 60
 DAYS = 7
 NWS = "https://api.weather.gov/alerts/active"
-NWS_HEADERS = {"User-Agent": "ArtMatrixBridge/0.6.9 (Home Assistant add-on)", "Accept": "application/geo+json"}
+NWS_HEADERS = {"User-Agent": "ArtMatrixBridge/0.7.0 (Home Assistant add-on)", "Accept": "application/geo+json"}
 SEVERITY = {"Extreme": 4, "Severe": 3, "Moderate": 2, "Minor": 1}
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
