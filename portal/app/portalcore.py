@@ -19,8 +19,13 @@ portal:
 A *share* is a page served without sign-in at a secret, expiring link on the share
 host (/s/<token>/). It lives in the content repo as:
 
-    shares/<id>/share.json   {"token", "expires" (UTC ISO), "title", "created"}
+    shares/<id>/share.json   {"token", "expires" (UTC ISO, or "never"), "title", "created",
+                              "listed" (optional), "paused" (optional)}
     shares/<id>/site/        the page folder (index.html plus files)
+
+A share whose expires is "never" is a *public page*: the same secret link, with no end
+date. "listed": true also puts it on the share host's front page. "paused": true answers
+"taking a break" instead of the page, without changing the link.
 
 A share may use /lib/ engines (the share host serves only the versions live shares
 use) but not /data/, and report-audience does not apply to it.
@@ -33,7 +38,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 
-RULES_VERSION = '2'          # bump in both copies (add-on and content repo tools/) when the rules change
+RULES_VERSION = '3'          # bump in both copies (add-on and content repo tools/) when the rules change
 
 SHARE_MAX_DAYS = 90
 SHARE_TOKEN_RE = re.compile(r'[A-Za-z0-9_-]{22,64}')
@@ -290,21 +295,28 @@ def iso_time(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+NEVER = float('inf')
+
+
 def read_share(share_dir):
-    """(info, problem) for shares/<id>/. info = {token, expires (epoch), expires_iso, title, created}."""
+    """(info, problem) for shares/<id>/. info = {token, expires (epoch, inf for never), expires_iso,
+    title, created, forever, listed, paused}."""
     try:
         meta = json.load(open(os.path.join(share_dir, 'share.json'), encoding='utf-8'))
     except (OSError, ValueError) as e:
         return None, f'share.json is missing or unreadable ({e.__class__.__name__})'
-    token, expires = meta.get('token', ''), parse_time(meta.get('expires'))
+    token = meta.get('token', '')
+    expires = NEVER if meta.get('expires') == 'never' else parse_time(meta.get('expires'))
     if not SHARE_TOKEN_RE.fullmatch(token or ''):
         return None, 'share.json has no valid token'
     if expires is None:
-        return None, 'share.json has no valid expires (UTC, like 2026-11-23T18:20:00Z)'
+        return None, 'share.json has no valid expires (UTC, like 2026-11-23T18:20:00Z, or "never")'
     if not os.path.isfile(os.path.join(share_dir, 'site', 'index.html')):
         return None, 'share has no site/index.html'
     return {'token': token, 'expires': expires, 'expires_iso': meta['expires'],
-            'title': meta.get('title', ''), 'created': meta.get('created', '')}, None
+            'title': meta.get('title', ''), 'created': meta.get('created', ''),
+            'forever': expires == NEVER, 'listed': meta.get('listed') is True and expires == NEVER,
+            'paused': meta.get('paused') is True}, None
 
 
 def lib_refs(folder):

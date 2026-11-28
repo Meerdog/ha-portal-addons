@@ -16,8 +16,13 @@ serves:
 A second listener (share_port, 8098) is for the public share host, which sits outside
 Cloudflare Access. It serves nothing from the portal, only:
 
-    /s/<token>/...        a share, until it expires (410 after)
+    /                     front page: the public pages marked listed (none by default)
+    /s/<token>/...        a share, until it expires (410 after); public pages never expire
     /lib/<name>/<ver>/... only engine versions that a live share uses
+
+A third listener (ingress_port, 8097) is the Portal usage page in the Home Assistant
+sidebar, reached only through Home Assistant's ingress: views, visitors and spike alerts
+per page, and Pause / Resume buttons. Counting and alerts live in usage.py.
 
 Content repo layout:
 
@@ -47,6 +52,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portalcore as pc  # noqa: E402
+import usage as usage_mod  # noqa: E402
 
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/geo+json', '.geojson')
@@ -74,6 +80,13 @@ def load_settings():
         'port': int(os.environ.get('PORTAL_PORT', 8099)),
         'share_port': int(os.environ.get('PORTAL_SHARE_PORT', 8098)),
         'idle_timeout': int(os.environ.get('PORTAL_IDLE_TIMEOUT', 120)),
+        'ingress_port': int(os.environ.get('PORTAL_INGRESS_PORT', 8097)),
+        'count_usage': str(env('count_usage', True)).lower() not in ('false', '0', 'no'),
+        'spike_views_15min': int(env('spike_views_15min', 30) or 0),
+        'spike_visitors_hour': int(env('spike_visitors_hour', 15) or 0),
+        'pause_visitors_hour': int(env('pause_visitors_hour', 50) or 0),
+        'notify_service': env('notify_service', '') or '',
+        'panel_path': os.environ.get('PORTAL_PANEL_PATH', ''),
     }
 
 
@@ -86,6 +99,10 @@ LOCK = threading.Lock()
 
 def log(*a):
     print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+
+os.makedirs(S['data_dir'], exist_ok=True)
+U = usage_mod.Usage(S['data_dir'], S, log)
 
 
 # ---------------------------------------------------------------- git sync
@@ -331,6 +348,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, f'<!DOCTYPE html><title>Not found</title><p style="font-family:system-ui;padding:2em">{esc(msg)}. '
                        f'<a href="/">Back to the portal</a></p>')
 
+    def client_ip(self):
+        return (self.headers.get('Cf-Connecting-IP') or
+                (self.headers.get('X-Forwarded-For') or '').split(',')[0].strip() or self.client_address[0])
+
+    def paused_page(self):
+        self.send(503, share_message('Taking a break', 'This page is paused for now. Try again later.'),
+                  headers={**SHARE_HEADERS, 'Retry-After': '3600'})
+
     def viewer(self):
         """Signed-in email from Cloudflare Access, when the portal sits behind it."""
         return (self.headers.get('Cf-Access-Authenticated-User-Email') or '').lower() or None
@@ -365,6 +390,7 @@ class Handler(BaseHTTPRequestHandler):
     def _get(self):
         path = urllib.parse.urlsplit(self.path).path
         if path == '/' or path == '/index.html':
+            self.count('portal', '(home page)', 'Portal home page')
             return self.send(200, home_page(), headers={'Cache-Control': 'no-store'})
         if path == '/api/health':
             live = sum(1 for s in list(STATE['shares'].values()) if s['expires'] > time.time())
@@ -390,7 +416,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self.may_view(page):
                 return self.send(403, '<p style="font-family:system-ui;padding:2em">This page is shared with '
                                       'specific people, and you are not one of them.</p>')
-            return self.static(os.path.join(CONTENT, 'pages', slug), rest, page)
+            if U.is_paused('portal', slug):
+                return self.paused_page()
+            return self.static(os.path.join(CONTENT, 'pages', slug), rest, page,
+                               count=('portal', slug, page['title']))
         m = re.match(r'^/lib/(.+)$', path)
         if m:
             return self.static(os.path.join(CONTENT, 'lib'), '/' + m.group(1), None, immutable=True)
@@ -398,7 +427,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(204, b'')
         self.not_found()
 
-    def static(self, root, rel, page, immutable=False, extra=None):
+    def count(self, kind, key, title):
+        if S['count_usage'] and self.command == 'GET':
+            try:
+                U.record(kind, key, title, self.client_ip(), self.headers.get('User-Agent', ''))
+            except Exception as e:
+                log('usage count failed:', repr(e))
+
+    def static(self, root, rel, page, immutable=False, extra=None, count=None):
         rel = posixpath.normpath(urllib.parse.unquote(rel))
         if rel.endswith('/') or rel in ('/', '.'):
             rel = rel.rstrip('/') + '/index.html'
@@ -410,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(full)[0] or 'application/octet-stream'
         if ctype.startswith('text/') or ctype in ('application/json', 'application/geo+json', 'image/svg+xml'):
             ctype += '; charset=utf-8'
+        if count and full.endswith(('.html', '.htm')):
+            self.count(*count)           # one view per HTML document, not per script or image
         data = open(full, 'rb').read()
         etag = '"' + hashlib.sha1(data).hexdigest()[:16] + '"'
         if self.headers.get('If-None-Match') == etag:
@@ -468,6 +506,8 @@ class ShareHandler(Handler):
         path = urllib.parse.urlsplit(self.path).path
         if path == '/robots.txt':
             return self.send(200, 'User-agent: *\nDisallow: /\n', 'text/plain; charset=utf-8')
+        if path in ('/', '/index.html'):
+            return self.send(200, public_home(), headers=SHARE_HEADERS)
         if path == '/favicon.ico':
             return self.send(204, b'')
         m = re.match(r'^/s/([^/]+)(/.*)?$', path)
@@ -482,8 +522,11 @@ class ShareHandler(Handler):
                                  headers=SHARE_HEADERS)
             if rest is None:
                 return self.send(301, '', headers={'Location': f'/s/{token}/', **SHARE_HEADERS})
+            kind = 'public' if share['forever'] else 'share'
+            if share['paused'] or U.is_paused(kind, share['id']):
+                return self.paused_page()
             return self.static(os.path.join(CONTENT, 'shares', share['id'], 'site'), rest, share,
-                               extra=SHARE_HEADERS)
+                               extra=SHARE_HEADERS, count=(kind, share['id'], share['title']))
         clean = posixpath.normpath(urllib.parse.unquote(path))
         m = re.match(r'^/lib/([a-z0-9][a-z0-9-]*)/([^/]+)(/.+)$', clean)
         if m and (m.group(1), m.group(2)) in share_libs():
@@ -493,6 +536,192 @@ class ShareHandler(Handler):
 
     def do_POST(self):
         self.not_found()
+
+
+def public_home():
+    """Share host front page: only public pages marked listed, live and not paused."""
+    items = [sh for sh in list(STATE['shares'].values())
+             if sh['forever'] and sh['listed'] and not sh['paused'] and not U.is_paused('public', sh['id'])]
+    if not items:
+        return share_message('Nothing here', 'There is nothing at this address.')
+    links = ''.join(f'<li><a href="/s/{esc(sh["token"])}/">{esc(sh["title"])}</a></li>'
+                    for sh in sorted(items, key=lambda x: x['title'].lower()))
+    return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(S["title"])}</title></head>'
+            f'<body style="font:16px/1.6 system-ui,sans-serif;max-width:36em;margin:10vh auto;padding:0 1.5em;color:#333">'
+            f'<h1 style="font-size:1.4em;color:#111">{esc(S["title"])}</h1><ul>{links}</ul></body></html>')
+
+
+# ---------------------------------------------------------------- usage page (HA ingress)
+
+def bars(series):
+    top = max(series) or 1
+    w = 6
+    out = []
+    for i, v in enumerate(series):
+        h = max(1, round(v / top * 24)) if v else 1
+        out.append(f'<rect x="{i * (w + 2)}" y="{24 - h}" width="{w}" height="{h}" rx="1" class="{"b" if v else "z"}"/>')
+    return f'<svg width="{len(series) * (w + 2)}" height="24" aria-hidden="true">{"".join(out)}</svg>'
+
+
+def usage_rows():
+    """Usage summary merged with every page and live share, so quiet ones can be paused too."""
+    rows, alerts = U.summary()
+    have = {(r['kind'], r['key']) for r in rows}
+
+    def blank(kind, key, title):
+        return {'kind': kind, 'key': key, 'title': title, 'today': 0, 'week': 0, 'month': 0, 'bots_week': 0,
+                'visitors_today': 0, 'visitors_week': 0, 'hour': 0, 'series': [0] * 14,
+                'paused': U.is_paused(kind, key)}
+    for slug, p in list(STATE['pages'].items()):
+        if ('portal', slug) not in have:
+            rows.append(blank('portal', slug, p['title']))
+    now = time.time()
+    live = {}
+    for sh in list(STATE['shares'].values()):
+        kind = 'public' if sh['forever'] else 'share'
+        live[(kind, sh['id'])] = sh
+        if (kind, sh['id']) not in have and sh['expires'] > now:
+            rows.append(blank(kind, sh['id'], sh['title']))
+    for r in rows:
+        sh = live.get((r['kind'], r['key']))
+        if r['paused'] or (sh and sh['paused']):
+            state = 'paused'
+        elif r['kind'] == 'portal':
+            state = 'live' if r['key'] in STATE['pages'] or r['key'] == '(home page)' else 'gone'
+        elif not sh:
+            state = 'gone'
+        elif sh['expires'] <= now:
+            state = 'expired'
+        else:
+            state = 'live'
+        r['state'] = state
+        r['repo_paused'] = bool(sh and sh['paused'])
+        if sh and not sh['forever']:
+            r['ends'] = time.strftime('%b %-d', time.localtime(sh['expires']))
+    order = {'public': 0, 'share': 1, 'portal': 2}
+    rows.sort(key=lambda r: (r['state'] in ('expired', 'gone'), order.get(r['kind'], 3), -r['week'],
+                             r['title'].lower()))
+    return rows, alerts
+
+
+USAGE_CSS = '''
+:root{--bg:#f6f3ee;--card:#fff;--ink:#1d1b18;--mut:#6f6a62;--line:#e4dfd6;--acc:#c0563b}
+@media(prefers-color-scheme:dark){:root{--bg:#151412;--card:#1f1d1a;--ink:#efeae2;--mut:#9a948a;--line:#2e2b27}}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:auto;padding:20px 16px 40px}h1{font-size:1.3rem;margin:0 0 4px}
+h2{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);margin:26px 0 8px}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;min-width:620px}
+th,td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{font-size:.72rem;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+tr:last-child td{border-bottom:0}.n{text-align:right;font-variant-numeric:tabular-nums}.mut{color:var(--mut);font-size:.8rem}
+tr.expired,tr.gone{opacity:.5}tr.paused td:first-child b{color:var(--acc)}rect.b{fill:var(--acc)}rect.z{fill:var(--line)}
+button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button.warn{border-color:var(--acc);color:var(--acc)}form{margin:0}ul{padding-left:18px}
+'''
+
+
+def usage_button(base, action, r, cls=''):
+    return (f'<form method="post" action="{base}/{action}"><input type="hidden" name="kind" value="{esc(r["kind"])}">'
+            f'<input type="hidden" name="key" value="{esc(r["key"])}"><button class="{cls}">{action.title()}</button></form>')
+
+
+def usage_page(base):
+    rows, alerts = usage_rows()
+    body = []
+    for r in rows:
+        kind = usage_mod.KINDS.get(r['kind'], r['kind'])
+        if r.get('ends'):
+            kind += f' · ends {r["ends"]}'
+        if r['kind'] == 'public':
+            kind += ' · no end date'
+        state = r['state']
+        if state == 'paused' and r['repo_paused']:
+            btn = '<span class="mut">paused in the content repo</span>'
+        elif state == 'paused':
+            btn = usage_button(base, 'resume', r)
+        elif state == 'live' and r['key'] != '(home page)':
+            btn = usage_button(base, 'pause', r, 'warn')
+        else:
+            btn = f'<span class="mut">{esc(state)}</span>'
+        body.append(f'<tr class="{esc(state)}"><td><b>{esc(r["title"])}</b><br><span class="mut">{esc(kind)}</span></td>'
+                    f'<td class="n">{r["hour"]}</td>'
+                    f'<td class="n">{r["today"]}<br><span class="mut">{r["visitors_today"]} people</span></td>'
+                    f'<td class="n">{r["week"]}<br><span class="mut">{r["bots_week"]} bots</span></td>'
+                    f'<td>{bars(r["series"])}</td><td>{btn}</td></tr>')
+    al = ''.join(f'<li>{time.strftime("%b %-d, %-I:%M %p", time.localtime(a["at"]))}: <b>{esc(a["title"])}</b>, '
+                 f'{esc(a["what"])}</li>' for a in alerts) or '<li class="mut">No alerts yet.</li>'
+    svc = S['notify_service'].removeprefix('notify.')
+    rules = (f'Alerts at {S["spike_views_15min"]} views in 15 minutes or {S["spike_visitors_hour"]} different '
+             f'people in an hour. ' +
+             (f'No-sign-in links pause themselves at {S["pause_visitors_hour"]} people in an hour.'
+              if S['pause_visitors_hour'] else 'Automatic pausing is off.') +
+             (f' Phone alerts go to notify.{esc(svc)}.' if svc
+              else ' Phone alerts are off until notify_service is set in the add-on Configuration.'))
+    if not S['count_usage']:
+        rules = 'Counting is off (count_usage in the add-on Configuration).'
+    return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Portal usage</title>'
+            f'<style>{USAGE_CSS}</style></head><body><main><h1>Portal usage</h1><p class="mut">{rules}</p>'
+            '<h2>Pages</h2><div class="wrap"><table><tr><th>Page</th><th class="n">Last hour</th>'
+            '<th class="n">Today</th><th class="n">7 days</th><th>14 days</th><th></th></tr>'
+            f'{"".join(body)}</table></div><h2>Recent alerts</h2><ul>{al}</ul>'
+            '<p class="mut">A view is one page opened. People are counted with a hash that changes daily; '
+            'no addresses are kept. Pausing here works at once: the link stays the same and says the page '
+            'is taking a break.</p></main></body></html>')
+
+
+class UsageHandler(Handler):
+    """Home Assistant ingress only: the Portal usage page and its Pause / Resume buttons."""
+    server_version = 'PortalUsage/1'
+
+    def allowed(self):
+        return self.client_address[0] in ('172.30.32.2', '127.0.0.1')   # HA's ingress proxy (and local tests)
+
+    def base(self):
+        return (self.headers.get('X-Ingress-Path') or '').rstrip('/')
+
+    def _get(self):
+        if not self.allowed():
+            return self.send(403, 'Only through Home Assistant.', 'text/plain; charset=utf-8')
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ('/', '/index.html'):
+            return self.send(200, usage_page(self.base()), headers={'Cache-Control': 'no-store'})
+        if path == '/api/usage':
+            rows, alerts = usage_rows()
+            return self.send(200, json.dumps({'pages': rows, 'alerts': alerts}, indent=1), 'application/json')
+        self.not_found()
+
+    def do_POST(self):
+        if not self.allowed():
+            return self.send(403, 'Only through Home Assistant.', 'text/plain; charset=utf-8')
+        origin = self.headers.get('Origin')
+        host = self.headers.get('X-Forwarded-Host') or self.headers.get('Host')
+        if origin and origin != 'null' and urllib.parse.urlsplit(origin).netloc != host:
+            return self.send(403, 'Cross-site request refused.', 'text/plain; charset=utf-8')
+        action = urllib.parse.urlsplit(self.path).path.strip('/')
+        raw = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 4096)).decode(errors='replace')
+        form = urllib.parse.parse_qs(raw)
+        kind, key = (form.get('kind') or [''])[0], (form.get('key') or [''])[0]
+        if action not in ('pause', 'resume') or kind not in usage_mod.KINDS or not key:
+            return self.send(400, 'Bad request.', 'text/plain; charset=utf-8')
+        U.set_paused(kind, key, action == 'pause')
+        log(f'usage page: {action} {kind}:{key}')
+        self.send(303, '', headers={'Location': self.base() + '/'})
+
+
+def find_panel_path():
+    """The add-on's sidebar address in Home Assistant, for links in alerts."""
+    if S['panel_path'] or not os.environ.get('SUPERVISOR_TOKEN'):
+        return
+    try:
+        req = urllib.request.Request('http://supervisor/addons/self/info',
+                                     headers={'Authorization': f"Bearer {os.environ['SUPERVISOR_TOKEN']}"})
+        slug = json.load(urllib.request.urlopen(req, timeout=10))['data']['slug']
+        S['panel_path'] = f'/hassio/ingress/{slug}'
+    except Exception as e:
+        log('could not read the add-on slug for alert links:', getattr(e, 'code', e))
 
 
 class Server(ThreadingHTTPServer):
@@ -529,6 +758,11 @@ def main():
         share_srv = Server(('0.0.0.0', S['share_port']), ShareHandler)
         threading.Thread(target=share_srv.serve_forever, daemon=True).start()
         log(f"share links listening on :{S['share_port']} (only /s/<token>/ and the engines live shares use)")
+    if S['ingress_port'] and S['ingress_port'] not in (S['port'], S['share_port']):
+        usage_srv = Server(('0.0.0.0', S['ingress_port']), UsageHandler)
+        threading.Thread(target=usage_srv.serve_forever, daemon=True).start()
+        log(f"usage page listening on :{S['ingress_port']} (Home Assistant sidebar only)")
+    threading.Thread(target=find_panel_path, daemon=True).start()
     threading.Thread(target=self_test, daemon=True).start()
     log('listening; open http://<home-assistant-ip>:%d/' % S['port'])
     srv.serve_forever()

@@ -25,3 +25,13 @@
   keep-alive connections are now closed after 120 seconds instead of holding a thread forever.
 - Runs with an init process, so background processes git leaves behind are cleaned up.
 - `/api/health` reports the number of running threads.
+
+## 0.3.0
+- Public pages: share links with no end date (`"expires": "never"`), optionally listed on the
+  share host's front page. Shared rules version 3.
+- Usage counts for every page, share link and public page: views per hour, people per day
+  (daily hash, no addresses kept), bot views apart. Stored in /data/usage.db.
+- **Portal usage** sidebar page (ingress) with Pause / Resume per page.
+- Spike alerts to Home Assistant and your phone (`notify_service`), and automatic pausing of
+  no-sign-in pages past `pause_visitors_hour`. Fires `home_portal_usage_spike` events.
+- A paused page answers "Taking a break" (503) and keeps its link.

@@ -1,7 +1,7 @@
 name: Home Portal
-version: "0.2.1"
+version: "0.3.0"
 slug: home_portal
-description: Serves pages Claude publishes to your GitHub content repo, plus expiring share links, with versioned engines and sandboxed pages.
+description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts.
 url: https://github.com/Meerdog/ha-portal-addons
 arch:
   - amd64
@@ -16,6 +16,12 @@ ports_description:
   8099/tcp: Portal web page
   8098/tcp: Share links (for the tunnel; leave empty)
 webui: "http://[HOST]:[PORT:8099]/"
+ingress: true
+ingress_port: 8097
+panel_icon: mdi:chart-line
+panel_title: Portal usage
+homeassistant_api: true
+hassio_api: true
 options:
   github_repo: Meerdog/portal-content
   github_token: ""
@@ -24,6 +30,11 @@ options:
   portal_title: Home portal
   public_url: ""
   webhook_secret: ""
+  count_usage: true
+  spike_views_15min: 30
+  spike_visitors_hour: 15
+  pause_visitors_hour: 50
+  notify_service: ""
 schema:
   github_repo: str
   github_token: password
@@ -32,3 +43,8 @@ schema:
   portal_title: str
   public_url: str?
   webhook_secret: password?
+  count_usage: bool
+  spike_views_15min: int(0,100000)
+  spike_visitors_hour: int(0,100000)
+  pause_visitors_hour: int(0,100000)
+  notify_service: str?

@@ -30,7 +30,8 @@ On the separate share port (8098), and nothing else:
 
 | Address | What |
 |---|---|
-| `/s/<token>/` | A share link, until it expires; after that it says the link has expired |
+| `/` | Front page: public pages marked listed (none by default, so it says "Nothing here") |
+| `/s/<token>/` | A share link, until it expires; after that it says the link has expired. Public pages never expire |
 | `/lib/<name>/<version>/` | Only the engine versions a live share uses |
 
 ## Options
@@ -42,6 +43,13 @@ On the separate share port (8098), and nothing else:
 - `portal_title` — the home page heading.
 - `public_url` — later, your outside address (for example `https://portal.example.com`), used in links.
 - `webhook_secret` — later, with a GitHub webhook to `<public_url>/hook`, pages go live instantly.
+- `count_usage` — count page views (default on). See Usage and alerts.
+- `spike_views_15min` — views of one page in 15 minutes that raise an alert (default 30; 0 = off).
+- `spike_visitors_hour` — different people on one page in an hour that raise an alert (default 15; 0 = off).
+- `pause_visitors_hour` — different people in an hour that pause a no-sign-in page by itself (default 50; 0 = never).
+  Pages behind sign-in are never paused by themselves.
+- `notify_service` — your phone's notify service, for example `mobile_app_pixel_9_pro`
+  (Developer tools → Actions, search "notify."). Empty = alerts only show in Home Assistant.
 
 ## Share links
 
@@ -64,10 +72,41 @@ application covers `*.tango.trading`, add a separate application for `share.tang
 with a **Bypass – Everyone** policy. Leave port 8098 empty under Network; the tunnel reaches it
 inside Home Assistant.
 
+## Public pages
+
+A public page is a share link with no end date: anyone with the link can open it, with no
+sign-in, until you pause or revoke it. Claude makes one with
+`share publish <page> --forever` (Home Portal 0.3.0 or newer; older versions ignore it, so
+the link just says "Not found"). Add `--listed` to also show it on the share host's front
+page; without it, only people you send the link to can find it. Everything else works as
+for share links: the same address, no-store and noindex headers, `/lib/` engines only.
+
+## Usage and alerts
+
+The add-on counts one view each time a page is opened (not its scripts or images), on the
+portal, share links and public pages. Link previews and crawlers are counted apart as bots.
+People are counted with a hash of the address and browser mixed with a random value that
+changes every day and is never saved, so no addresses are kept and days can't be linked.
+Counts live in the add-on's own `/data/usage.db`.
+
+**Portal usage** in the Home Assistant sidebar shows, per page: views in the last hour,
+today and the last 7 days, people today, a 14-day bar chart, and recent alerts. Each live
+page has a **Pause** button: it works at once, the link stays the same and says the page is
+taking a break, and **Resume** brings it back. Claude can also pause from the content repo
+(`share pause <id>` / `share resume <id>`), which takes effect within the poll interval.
+
+When one page passes `spike_views_15min` or `spike_visitors_hour`, you get a Home Assistant
+notification (and a phone notification if `notify_service` is set) that opens Portal usage.
+At most one alert per page per hour. If a no-sign-in page passes `pause_visitors_hour`, it is
+paused by itself and the alert says so. Each alert also fires a `home_portal_usage_spike`
+event, for your own automations.
+
 ## Safety
 
 Every page is served with a security policy that runs it in a sealed-off origin and only
 lets it load from the portal and from outside sites it declares in `report-sites`.
 `report-audience` is enforced once the portal sits behind Cloudflare Access; on the home
 network alone, anyone on your Wi-Fi can open any page. A share link is open to anyone
-who has the link until it expires or is revoked, and is never listed or indexed.
+who has the link until it expires or is revoked, and is never indexed; a public page is the
+same with no end date, and is listed only if you ask. The Portal usage page is reachable only
+through Home Assistant.
