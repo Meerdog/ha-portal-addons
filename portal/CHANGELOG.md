@@ -35,3 +35,12 @@
 - Spike alerts to Home Assistant and your phone (`notify_service`), and automatic pausing of
   no-sign-in pages past `pause_visitors_hour`. Fires `home_portal_usage_spike` events.
 - A paused page answers "Taking a break" (503) and keeps its link.
+
+## 0.4.0
+- **Sharing** screen for every row on Portal usage: make no-sign-in links to a portal page
+  (1/7/30/90 days or no end date, optionally listed), copy, change the end date, list or
+  unlist, end one or all. Steps that let more people in ask you to confirm first.
+- Change or end share links Claude made in the content repo from the same screen; the change
+  is kept on Home Assistant until the repo changes that link again.
+- An ended link answers "This link has ended" (410).
+- New option `share_url` for showing full links.

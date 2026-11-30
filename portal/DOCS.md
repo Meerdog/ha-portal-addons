@@ -48,6 +48,8 @@ On the separate share port (8098), and nothing else:
 - `spike_visitors_hour` — different people on one page in an hour that raise an alert (default 15; 0 = off).
 - `pause_visitors_hour` — different people in an hour that pause a no-sign-in page by itself (default 50; 0 = never).
   Pages behind sign-in are never paused by themselves.
+- `share_url` — the share host's outside address, used to show full links on the sharing
+  screens (default `https://share.tango.trading`).
 - `notify_service` — your phone's notify service, for example `mobile_app_pixel_9_pro`
   (Developer tools → Actions, search "notify."). Empty = alerts only show in Home Assistant.
 
@@ -100,6 +102,25 @@ notification (and a phone notification if `notify_service` is set) that opens Po
 At most one alert per page per hour. If a no-sign-in page passes `pause_visitors_hour`, it is
 paused by itself and the alert says so. Each alert also fires a `home_portal_usage_spike`
 event, for your own automations.
+
+## Sharing from Home Assistant
+
+Each row on **Portal usage** has a **Sharing** button. For a portal page it shows who can open
+it on the portal and every no-sign-in link to it, and lets you:
+
+- **Make a no-sign-in link** for 1, 7, 30 or 90 days, or with no end date, and optionally list
+  it on the share front page. The link serves the page straight from the portal, so later
+  updates show on it.
+- **Change a link's end date**, **list or unlist** it, **copy** it, or **end** it now.
+- **Back to sign-in only**: end every link made here for that page at once.
+
+Anything that lets more people in (a new link, removing an end date, listing, turning an
+ended link back on) asks you to confirm first. Ending or shortening a link happens at once.
+
+Links made by Claude in the content repo can be changed the same way. Those changes stay on
+Home Assistant (in `/data/links.json`), because the add-on only reads the repo; if Claude later
+changes the same link in the repo, the repo version wins. Links made here live only in the
+add-on's data, so they survive updates and restarts but not uninstalling the add-on.
 
 ## Safety
 

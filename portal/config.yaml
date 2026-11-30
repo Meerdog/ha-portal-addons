@@ -1,5 +1,5 @@
 name: Home Portal
-version: "0.3.0"
+version: "0.4.0"
 slug: home_portal
 description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts.
 url: https://github.com/Meerdog/ha-portal-addons
@@ -35,6 +35,7 @@ options:
   spike_visitors_hour: 15
   pause_visitors_hour: 50
   notify_service: ""
+  share_url: https://share.tango.trading
 schema:
   github_repo: str
   github_token: password
@@ -48,3 +49,4 @@ schema:
   spike_visitors_hour: int(0,100000)
   pause_visitors_hour: int(0,100000)
   notify_service: str?
+  share_url: str?

@@ -53,6 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portalcore as pc  # noqa: E402
 import usage as usage_mod  # noqa: E402
+import links as links_mod  # noqa: E402
 
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/geo+json', '.geojson')
@@ -86,6 +87,7 @@ def load_settings():
         'spike_visitors_hour': int(env('spike_visitors_hour', 15) or 0),
         'pause_visitors_hour': int(env('pause_visitors_hour', 50) or 0),
         'notify_service': env('notify_service', '') or '',
+        'share_url': (env('share_url', '') or '').rstrip('/'),
         'panel_path': os.environ.get('PORTAL_PANEL_PATH', ''),
     }
 
@@ -103,6 +105,12 @@ def log(*a):
 
 os.makedirs(S['data_dir'], exist_ok=True)
 U = usage_mod.Usage(S['data_dir'], S, log)
+LINKS = links_mod.Links(S['data_dir'], pc)
+
+
+def shares_now():
+    """{token: info} for repo shares (with sidebar changes) and links made in the sidebar."""
+    return LINKS.effective(STATE, CONTENT)
 
 
 # ---------------------------------------------------------------- git sync
@@ -208,8 +216,8 @@ def share_libs():
     """Engine versions that live (unexpired) shares use."""
     now = time.time()
     out = set()
-    for s in list(STATE['shares'].values()):
-        if s['expires'] > now:
+    for s in shares_now().values():
+        if s['expires'] > now and not s['ended']:
             out |= s['libs']
     return out
 
@@ -393,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
             self.count('portal', '(home page)', 'Portal home page')
             return self.send(200, home_page(), headers={'Cache-Control': 'no-store'})
         if path == '/api/health':
-            live = sum(1 for s in list(STATE['shares'].values()) if s['expires'] > time.time())
+            live = sum(1 for s in shares_now().values() if s['expires'] > time.time() and not s['ended'])
             return self.send(200, json.dumps({k: STATE[k] for k in ('head', 'synced_at', 'error')} |
                                              {'pages': len(STATE['pages']), 'shares_live': live,
                                               'threads': threading.active_count(),
@@ -513,9 +521,13 @@ class ShareHandler(Handler):
         m = re.match(r'^/s/([^/]+)(/.*)?$', path)
         if m:
             token, rest = m.group(1), m.group(2)
-            share = STATE['shares'].get(token) if pc.SHARE_TOKEN_RE.fullmatch(token) else None
+            share = shares_now().get(token) if pc.SHARE_TOKEN_RE.fullmatch(token) else None
             if not share:
                 return self.not_found()
+            if share['ended']:
+                return self.send(410, share_message('This link has ended',
+                                                    'Ask the person who sent it for a new one.'),
+                                 headers=SHARE_HEADERS)
             if share['expires'] <= time.time():
                 return self.send(410, share_message('This link has expired',
                                                     'Ask the person who sent it for a new one.'),
@@ -525,7 +537,7 @@ class ShareHandler(Handler):
             kind = 'public' if share['forever'] else 'share'
             if share['paused'] or U.is_paused(kind, share['id']):
                 return self.paused_page()
-            return self.static(os.path.join(CONTENT, 'shares', share['id'], 'site'), rest, share,
+            return self.static(share['site'], rest, share,
                                extra=SHARE_HEADERS, count=(kind, share['id'], share['title']))
         clean = posixpath.normpath(urllib.parse.unquote(path))
         m = re.match(r'^/lib/([a-z0-9][a-z0-9-]*)/([^/]+)(/.+)$', clean)
@@ -538,10 +550,12 @@ class ShareHandler(Handler):
         self.not_found()
 
 
+
 def public_home():
-    """Share host front page: only public pages marked listed, live and not paused."""
-    items = [sh for sh in list(STATE['shares'].values())
-             if sh['forever'] and sh['listed'] and not sh['paused'] and not U.is_paused('public', sh['id'])]
+    """Share host front page: only no-end-date links marked listed, live and not paused."""
+    items = [sh for sh in shares_now().values()
+             if sh['forever'] and sh['listed'] and not sh['paused'] and not sh['ended']
+             and not U.is_paused('public', sh['id'])]
     if not items:
         return share_message('Nothing here', 'There is nothing at this address.')
     links = ''.join(f'<li><a href="/s/{esc(sh["token"])}/">{esc(sh["title"])}</a></li>'
@@ -554,6 +568,29 @@ def public_home():
 
 # ---------------------------------------------------------------- usage page (HA ingress)
 
+DURATIONS = [('1d', '1 day', 86400), ('7d', '7 days', 7 * 86400), ('30d', '30 days', 30 * 86400),
+             ('90d', '90 days', 90 * 86400), ('never', 'No end date', None)]
+
+
+def when(t):
+    return time.strftime('%b %-d, %-I:%M %p', time.localtime(t))
+
+
+def share_kind(sh):
+    return 'public' if sh['forever'] else 'share'
+
+
+def share_state(sh, now=None):
+    now = now or time.time()
+    if sh['ended']:
+        return 'ended'
+    if sh['expires'] <= now:
+        return 'expired'
+    if sh['paused'] or U.is_paused(share_kind(sh), sh['id']):
+        return 'paused'
+    return 'live'
+
+
 def bars(series):
     top = max(series) or 1
     w = 6
@@ -565,61 +602,95 @@ def bars(series):
 
 
 def usage_rows():
-    """Usage summary merged with every page and live share, so quiet ones can be paused too."""
+    """Usage summary merged with every page and link, so quiet ones can be paused and shared too."""
     rows, alerts = U.summary()
-    have = {(r['kind'], r['key']) for r in rows}
+    eff = shares_now()
+    now = time.time()
 
     def blank(kind, key, title):
         return {'kind': kind, 'key': key, 'title': title, 'today': 0, 'week': 0, 'month': 0, 'bots_week': 0,
                 'visitors_today': 0, 'visitors_week': 0, 'hour': 0, 'series': [0] * 14,
                 'paused': U.is_paused(kind, key)}
+    have = {(r['kind'], r['key']) for r in rows}
     for slug, p in list(STATE['pages'].items()):
         if ('portal', slug) not in have:
             rows.append(blank('portal', slug, p['title']))
-    now = time.time()
-    live = {}
-    for sh in list(STATE['shares'].values()):
-        kind = 'public' if sh['forever'] else 'share'
-        live[(kind, sh['id'])] = sh
-        if (kind, sh['id']) not in have and sh['expires'] > now:
+    by_key = {}
+    for sh in eff.values():
+        kind = share_kind(sh)
+        by_key[(kind, sh['id'])] = sh
+        if (kind, sh['id']) not in have and share_state(sh, now) in ('live', 'paused'):
             rows.append(blank(kind, sh['id'], sh['title']))
+    links_per_page = {}
+    for sh in eff.values():
+        if sh['source'] == 'here' and share_state(sh, now) in ('live', 'paused'):
+            links_per_page[sh['slug']] = links_per_page.get(sh['slug'], 0) + 1
     for r in rows:
-        sh = live.get((r['kind'], r['key']))
-        if r['paused'] or (sh and sh['paused']):
-            state = 'paused'
-        elif r['kind'] == 'portal':
-            state = 'live' if r['key'] in STATE['pages'] or r['key'] == '(home page)' else 'gone'
+        sh = by_key.get((r['kind'], r['key']))
+        if r['kind'] == 'portal':
+            live = r['key'] in STATE['pages'] or r['key'] == '(home page)'
+            r['state'] = 'paused' if r['paused'] else 'live' if live else 'gone'
+            r['manage'] = f'page={urllib.parse.quote(r["key"])}' if r['key'] in STATE['pages'] else ''
+            r['links'] = links_per_page.get(r['key'], 0)
         elif not sh:
-            state = 'gone'
-        elif sh['expires'] <= now:
-            state = 'expired'
+            r['state'], r['manage'] = 'gone', ''
         else:
-            state = 'live'
-        r['state'] = state
+            r['state'] = share_state(sh, now)
+            r['title'] = sh['title']
+            r['manage'] = (f'page={urllib.parse.quote(sh["slug"])}' if sh['source'] == 'here'
+                           else f'share={urllib.parse.quote(sh["share_id"])}')
+            if not sh['forever']:
+                r['ends'] = time.strftime('%b %-d', time.localtime(sh['expires']))
+            r['listed'] = sh['listed']
         r['repo_paused'] = bool(sh and sh['paused'])
-        if sh and not sh['forever']:
-            r['ends'] = time.strftime('%b %-d', time.localtime(sh['expires']))
     order = {'public': 0, 'share': 1, 'portal': 2}
-    rows.sort(key=lambda r: (r['state'] in ('expired', 'gone'), order.get(r['kind'], 3), -r['week'],
+    rows.sort(key=lambda r: (r['state'] in ('expired', 'gone', 'ended'), order.get(r['kind'], 3), -r['week'],
                              r['title'].lower()))
     return rows, alerts
 
 
 USAGE_CSS = '''
-:root{--bg:#f6f3ee;--card:#fff;--ink:#1d1b18;--mut:#6f6a62;--line:#e4dfd6;--acc:#c0563b}
-@media(prefers-color-scheme:dark){:root{--bg:#151412;--card:#1f1d1a;--ink:#efeae2;--mut:#9a948a;--line:#2e2b27}}
+:root{--bg:#f6f3ee;--card:#fff;--ink:#1d1b18;--mut:#6f6a62;--line:#e4dfd6;--acc:#c0563b;--ok:#3d7a3a}
+@media(prefers-color-scheme:dark){:root{--bg:#151412;--card:#1f1d1a;--ink:#efeae2;--mut:#9a948a;--line:#2e2b27;--ok:#7fb87b}}
+*{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1000px;margin:auto;padding:20px 16px 40px}h1{font-size:1.3rem;margin:0 0 4px}
 h2{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);margin:26px 0 8px}
 .wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
-table{border-collapse:collapse;width:100%;min-width:620px}
+table{border-collapse:collapse;width:100%;min-width:680px}
 th,td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
 th{font-size:.72rem;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
 tr:last-child td{border-bottom:0}.n{text-align:right;font-variant-numeric:tabular-nums}.mut{color:var(--mut);font-size:.8rem}
-tr.expired,tr.gone{opacity:.5}tr.paused td:first-child b{color:var(--acc)}rect.b{fill:var(--acc)}rect.z{fill:var(--line)}
-button{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
-button.warn{border-color:var(--acc);color:var(--acc)}form{margin:0}ul{padding-left:18px}
+tr.expired,tr.gone,tr.ended{opacity:.5}tr.paused td:first-child b{color:var(--acc)}rect.b{fill:var(--acc)}rect.z{fill:var(--line)}
+button,.btn{font:inherit;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);
+cursor:pointer;text-decoration:none;display:inline-block;white-space:nowrap}
+button.warn{border-color:var(--acc);color:var(--acc)}button.go{background:var(--acc);border-color:var(--acc);color:#fff}
+form{margin:0}ul{padding-left:18px}.acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:10px}
+.card .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.url{flex:1 1 280px;min-width:0;font:13px ui-monospace,Menlo,Consolas,monospace;padding:6px 8px;border-radius:8px;
+border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+select{font:inherit;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.pill{display:inline-block;font-size:.75rem;padding:1px 8px;border-radius:99px;border:1px solid var(--line);margin-left:6px}
+.pill.live{color:var(--ok);border-color:var(--ok)}.pill.bad{color:var(--acc);border-color:var(--acc)}
+fieldset{border:0;padding:0;margin:0;display:flex;gap:14px;flex-wrap:wrap}label{cursor:pointer}
+.warnbox{border-left:3px solid var(--acc);padding:6px 12px;margin:12px 0;background:var(--card)}
+a{color:var(--acc)}
 '''
+
+COPY_JS = '''<script>
+document.querySelectorAll('[data-copy]').forEach(function(b){b.addEventListener('click',function(){
+var i=document.getElementById(b.dataset.copy);i.select();var ok=false;
+try{navigator.clipboard.writeText(i.value);ok=true}catch(e){}
+if(!ok){try{ok=document.execCommand('copy')}catch(e){}}
+b.textContent='Copied';setTimeout(function(){b.textContent='Copy'},1500)})});
+</script>'''
+
+
+def page_shell(title, body):
+    return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>'
+            f'<style>{USAGE_CSS}</style></head><body><main>{body}</main>{COPY_JS}</body></html>')
 
 
 def usage_button(base, action, r, cls=''):
@@ -635,23 +706,28 @@ def usage_page(base):
         if r.get('ends'):
             kind += f' · ends {r["ends"]}'
         if r['kind'] == 'public':
-            kind += ' · no end date'
+            kind += ' · no end date' + (' · listed' if r.get('listed') else '')
+        if r['kind'] == 'portal' and r.get('links'):
+            kind += f' · {r["links"]} no-sign-in link' + ('s' if r['links'] > 1 else '')
         state = r['state']
+        acts = []
+        if r.get('manage'):
+            acts.append(f'<a class="btn" href="{base}/sharing?{r["manage"]}">Sharing</a>')
         if state == 'paused' and r['repo_paused']:
-            btn = '<span class="mut">paused in the content repo</span>'
+            acts.append('<span class="mut">paused in the content repo</span>')
         elif state == 'paused':
-            btn = usage_button(base, 'resume', r)
+            acts.append(usage_button(base, 'resume', r))
         elif state == 'live' and r['key'] != '(home page)':
-            btn = usage_button(base, 'pause', r, 'warn')
-        else:
-            btn = f'<span class="mut">{esc(state)}</span>'
+            acts.append(usage_button(base, 'pause', r, 'warn'))
+        elif state != 'live':
+            acts.append(f'<span class="mut">{esc(state)}</span>')
         body.append(f'<tr class="{esc(state)}"><td><b>{esc(r["title"])}</b><br><span class="mut">{esc(kind)}</span></td>'
                     f'<td class="n">{r["hour"]}</td>'
                     f'<td class="n">{r["today"]}<br><span class="mut">{r["visitors_today"]} people</span></td>'
                     f'<td class="n">{r["week"]}<br><span class="mut">{r["bots_week"]} bots</span></td>'
-                    f'<td>{bars(r["series"])}</td><td>{btn}</td></tr>')
-    al = ''.join(f'<li>{time.strftime("%b %-d, %-I:%M %p", time.localtime(a["at"]))}: <b>{esc(a["title"])}</b>, '
-                 f'{esc(a["what"])}</li>' for a in alerts) or '<li class="mut">No alerts yet.</li>'
+                    f'<td>{bars(r["series"])}</td><td><div class="acts">{"".join(acts)}</div></td></tr>')
+    al = ''.join(f'<li>{when(a["at"])}: <b>{esc(a["title"])}</b>, {esc(a["what"])}</li>'
+                 for a in alerts) or '<li class="mut">No alerts yet.</li>'
     svc = S['notify_service'].removeprefix('notify.')
     rules = (f'Alerts at {S["spike_views_15min"]} views in 15 minutes or {S["spike_visitors_hour"]} different '
              f'people in an hour. ' +
@@ -661,19 +737,221 @@ def usage_page(base):
               else ' Phone alerts are off until notify_service is set in the add-on Configuration.'))
     if not S['count_usage']:
         rules = 'Counting is off (count_usage in the add-on Configuration).'
-    return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Portal usage</title>'
-            f'<style>{USAGE_CSS}</style></head><body><main><h1>Portal usage</h1><p class="mut">{rules}</p>'
-            '<h2>Pages</h2><div class="wrap"><table><tr><th>Page</th><th class="n">Last hour</th>'
-            '<th class="n">Today</th><th class="n">7 days</th><th>14 days</th><th></th></tr>'
-            f'{"".join(body)}</table></div><h2>Recent alerts</h2><ul>{al}</ul>'
-            '<p class="mut">A view is one page opened. People are counted with a hash that changes daily; '
-            'no addresses are kept. Pausing here works at once: the link stays the same and says the page '
-            'is taking a break.</p></main></body></html>')
+    return page_shell('Portal usage', (
+        f'<h1>Portal usage</h1><p class="mut">{rules}</p>'
+        '<h2>Pages</h2><div class="wrap"><table><tr><th>Page</th><th class="n">Last hour</th>'
+        '<th class="n">Today</th><th class="n">7 days</th><th>14 days</th><th></th></tr>'
+        f'{"".join(body)}</table></div><h2>Recent alerts</h2><ul>{al}</ul>'
+        '<p class="mut">A view is one page opened. People are counted with a hash that changes daily; '
+        'no addresses are kept. Pausing works at once: the link stays the same and says the page '
+        'is taking a break. <b>Sharing</b> makes, changes and ends no-sign-in links for a page.</p>'))
+
+
+# ---------------------------------------------------------------- sharing screen
+
+def link_url(token):
+    return f"{S['share_url']}/s/{token}/" if S['share_url'] else f'/s/{token}/'
+
+
+def hidden(**fields):
+    return ''.join(f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">' for k, v in fields.items())
+
+
+def end_text(sh, state):
+    if state == 'ended':
+        return 'Ended here'
+    if sh['forever']:
+        return 'No end date' + (' · listed on the share front page' if sh['listed'] else ' · not listed')
+    return ('Ended ' if state == 'expired' else 'Ends ') + when(sh['expires'])
+
+
+def link_card(base, sh, views, target):
+    state = share_state(sh)
+    tag = {'live': ('Open to anyone with the link', 'live'), 'paused': ('Paused', 'bad'),
+           'expired': ('Expired', 'bad'), 'ended': ('Ended', 'bad')}[state]
+    who = 'Made here' if sh['source'] == 'here' else 'Made by Claude' + (', changed here' if sh['changed_here'] else '')
+    uid = 'u' + hashlib.md5(sh['token'].encode()).hexdigest()[:8]
+    form = lambda op, label, cls='', **kw: (f'<form method="post" action="{base}/sharing">'
+                                           f'{hidden(op=op, **target, **kw)}<button class="{cls}">{label}</button></form>')
+    opts = ''.join(f'<option value="{k}"{" selected" if k == "7d" else ""}>{"From now: " + lbl if s else lbl}</option>'
+                   for k, lbl, s in DURATIONS)
+    acts = []
+    if state != 'ended':
+        acts.append(f'<form method="post" action="{base}/sharing" class="row" style="margin:0">{hidden(op="set_end", **target)}'
+                    f'<select name="dur" aria-label="New end date">{opts}</select><button>Set end date</button></form>')
+        if sh['forever'] and state in ('live', 'paused'):
+            acts.append(form('list', 'Take off front page', value='0') if sh['listed'] else
+                        form('list', 'List on front page', value='1'))
+        acts.append(form('end', 'End now', 'warn'))
+    elif sh['source'] == 'repo':
+        acts.append(form('restore', 'Turn back on'))
+    note = ''
+    if sh['source'] == 'repo':
+        note = ('<p class="mut">Claude made this link in the content repo. Changes here stay on Home Assistant; '
+                'if Claude changes the link again, the repo version wins.</p>')
+    return (f'<div class="card"><b>{esc(sh["title"])}</b><span class="pill {tag[1]}">{esc(tag[0])}</span>'
+            f'<div class="mut">{esc(end_text(sh, state))} · {views} view{"" if views == 1 else "s"} in 7 days · {esc(who)}</div>'
+            f'<div class="row"><input class="url" id="{uid}" readonly value="{esc(link_url(sh["token"]))}">'
+            f'<button type="button" data-copy="{uid}">Copy</button></div>'
+            f'<div class="row">{"".join(acts)}</div>{note}</div>')
+
+
+def sharing_page(base, q):
+    rows, _ = usage_rows()
+    views = {(r['kind'], r['key']): r['week'] for r in rows}
+    eff = shares_now()
+    back = f'<p><a href="{base}/">← Portal usage</a></p>'
+    slug, sid = (q.get('page') or [''])[0], (q.get('share') or [''])[0]
+    if slug in STATE['pages']:
+        page = STATE['pages'][slug]
+        mine = [sh for sh in eff.values() if sh['source'] == 'here' and sh['slug'] == slug]
+        claude = [sh for sh in eff.values() if sh['source'] == 'repo' and sh['title'] == page['title']]
+        live_mine = [sh for sh in mine if share_state(sh) in ('live', 'paused')]
+        on_portal = 'Anyone who signs in to the portal can open it'
+        if page['hidden']:
+            on_portal = 'Hidden on the portal: only people with its unlisted portal link, after signing in'
+        if page['audience']:
+            on_portal = 'On the portal, only for: ' + ', '.join(page['audience'])
+        cards = ''.join(link_card(base, sh, views.get((share_kind(sh), sh['id']), 0), {'src': 'here', 'id': sh['link_id']})
+                        for sh in sorted(mine, key=lambda x: -(x.get('created') or 0)))
+        cards += ''.join(link_card(base, sh, views.get((share_kind(sh), sh['id']), 0), {'src': 'repo', 'id': sh['share_id']})
+                         for sh in claude)
+        radios = ''.join(f'<label><input type="radio" name="dur" value="{k}"{" checked" if k == "7d" else ""}> {lbl}</label>'
+                         for k, lbl, _ in DURATIONS)
+        end_all = ''
+        if live_mine:
+            end_all = (f'<form method="post" action="{base}/sharing" style="margin-top:8px">{hidden(op="end_all", slug=slug)}'
+                       f'<button class="warn">Back to sign-in only: end all {len(live_mine)} link'
+                       f'{"s" if len(live_mine) > 1 else ""} made here</button></form>')
+        body = (f'{back}<h1>Sharing: {esc(page["title"])}</h1><p class="mut">{esc(on_portal)}.</p>'
+                f'<h2>No-sign-in links</h2>{cards or "<p class=mut>None. The page is sign-in only.</p>"}{end_all}'
+                f'<h2>New no-sign-in link</h2><div class="card"><form method="post" action="{base}/sharing">'
+                f'{hidden(op="create", slug=slug)}<p class="mut" style="margin-top:0">Anyone with the link can open '
+                'the page without signing in. It stays on the portal too, and updates to the page show on the link.</p>'
+                f'<fieldset>{radios}</fieldset><div class="row"><label><input type="checkbox" name="listed" value="1"> '
+                'List it on the share front page (no end date only)</label></div>'
+                '<div class="row"><button class="go">Continue</button></div></form></div>')
+        return page_shell(f'Sharing: {page["title"]}', body)
+    sh = next((x for x in eff.values() if x['source'] == 'repo' and x['share_id'] == sid), None)
+    if sh:
+        body = (f'{back}<h1>Sharing: {esc(sh["title"])}</h1>'
+                + link_card(base, sh, views.get((share_kind(sh), sh['id']), 0), {'src': 'repo', 'id': sid}))
+        return page_shell(f'Sharing: {sh["title"]}', body)
+    return page_shell('Sharing', f'{back}<p>That page or link is no longer here.</p>')
+
+
+def duration(key):
+    for k, _, secs in DURATIONS:
+        if k == key:
+            return links_mod.NEVER if secs is None else time.time() + secs
+    return None
+
+
+def confirm_page(base, form, title, lines, button, back):
+    keep = {k: v for k, v in form.items() if k != 'confirm'}
+    return page_shell('Confirm', (
+        f'<h1>{esc(title)}</h1>' + ''.join(f'<p>{esc(x)}</p>' for x in lines if not x.startswith('!')) +
+        ''.join(f'<div class="warnbox">{esc(x[1:])}</div>' for x in lines if x.startswith('!')) +
+        f'<form method="post" action="{base}/sharing" class="row">{hidden(**keep, confirm="1")}'
+        f'<button class="go">{esc(button)}</button><a class="btn" href="{base}/{back}">Cancel</a></form>'))
+
+
+def sharing_post(base, form):
+    """Run a sharing change. Returns ('redirect', path) or ('page', html) or ('error', text)."""
+    op, confirmed = form.get('op', ''), form.get('confirm') == '1'
+    eff = shares_now()
+    if op in ('create', 'end_all'):
+        slug = form.get('slug', '')
+        page = STATE['pages'].get(slug)
+        if not page:
+            return 'error', 'That page is no longer on the portal.'
+        back = f'sharing?page={urllib.parse.quote(slug)}'
+        if op == 'end_all':
+            n = 0
+            for sh in eff.values():
+                if sh['source'] == 'here' and sh['slug'] == slug:
+                    n += LINKS.update_link(sh['link_id'], end=True)
+            log(f'sharing: ended {n} link(s) for {slug}')
+            return 'redirect', back
+        expires = duration(form.get('dur', ''))
+        if expires is None:
+            return 'error', 'Pick how long the link should work.'
+        listed = form.get('listed') == '1' and expires == links_mod.NEVER
+        if not confirmed:
+            lines = [f'Anyone who has the link can open "{page["title"]}" without signing in, '
+                     + ('with no end date, until you end it here.' if expires == links_mod.NEVER
+                        else f'until {when(expires)}.'),
+                     'The page stays on the portal too, and updates to it show on the link.']
+            if listed:
+                lines.append('!It will also be listed on the share front page, where anyone who visits can find it.')
+            if page['audience'] or page['hidden']:
+                lines.append('!On the portal this page is ' + ('hidden' if page['hidden'] else
+                             'only for ' + ', '.join(page['audience'])) + '. The link skips that.')
+            if form.get('listed') == '1' and expires != links_mod.NEVER:
+                lines.append('Front page listing is only for links with no end date, so this one will not be listed.')
+            return 'page', confirm_page(base, form, 'Make a no-sign-in link?', lines, 'Make the link', back)
+        lid = LINKS.create(slug, expires, listed)
+        log(f'sharing: new link {lid} for {slug}, ' + ('no end date' if expires == links_mod.NEVER else f'until {when(expires)}'))
+        return 'redirect', back
+
+    src, ident = form.get('src'), form.get('id', '')
+    if src == 'here':
+        sh = next((x for x in eff.values() if x['source'] == 'here' and x['link_id'] == ident), None)
+    elif src == 'repo':
+        sh = next((x for x in eff.values() if x['source'] == 'repo' and x['share_id'] == ident), None)
+    else:
+        sh = None
+    if not sh:
+        return 'error', 'That link is no longer here.'
+    back = (f'sharing?page={urllib.parse.quote(sh["slug"])}' if src == 'here'
+            else f'sharing?share={urllib.parse.quote(ident)}')
+    raw = next((x for x in STATE['shares'].values() if x['id'] == ident), None) if src == 'repo' else None
+
+    def change(**kw):
+        if src == 'here':
+            LINKS.update_link(ident, **kw)
+        else:
+            LINKS.update_share(raw, **kw)
+
+    if op == 'end':
+        change(end=True)
+        log(f'sharing: ended {src}:{ident}')
+        return 'redirect', back
+    if op == 'restore' and src == 'repo':
+        if not confirmed:
+            return 'page', confirm_page(base, form, 'Turn this link back on?', [
+                f'Anyone who has the link to "{sh["title"]}" can open it again without signing in, '
+                + ('with no end date.' if sh['forever'] else f'until {when(sh["expires"])}.')],
+                'Turn it back on', back)
+        change(end=False)
+        return 'redirect', back
+    if op == 'set_end':
+        expires = duration(form.get('dur', ''))
+        if expires is None:
+            return 'error', 'Pick a new end date.'
+        widens = expires == links_mod.NEVER and not sh['forever']
+        if widens and not confirmed:
+            return 'page', confirm_page(base, form, 'Remove the end date?', [
+                f'Anyone who has the link to "{sh["title"]}" can keep opening it without signing in, '
+                'with no end date, until you end it here.'], 'Remove the end date', back)
+        change(expires=expires)
+        log(f'sharing: {src}:{ident} now ' + ('no end date' if expires == links_mod.NEVER else f'ends {when(expires)}'))
+        return 'redirect', back
+    if op == 'list':
+        on = form.get('value') == '1'
+        if not sh['forever']:
+            return 'error', 'Only links with no end date can be listed.'
+        if on and not confirmed:
+            return 'page', confirm_page(base, form, 'List it on the share front page?', [
+                f'"{sh["title"]}" will be listed on the share front page, so anyone who visits it can find '
+                'and open the page, not only people you send the link to.'], 'List it', back)
+        change(listed=on)
+        return 'redirect', back
+    return 'error', 'Unknown change.'
 
 
 class UsageHandler(Handler):
-    """Home Assistant ingress only: the Portal usage page and its Pause / Resume buttons."""
+    """Home Assistant ingress only: Portal usage, Pause / Resume, and the sharing screens."""
     server_version = 'PortalUsage/1'
 
     def allowed(self):
@@ -685,10 +963,13 @@ class UsageHandler(Handler):
     def _get(self):
         if not self.allowed():
             return self.send(403, 'Only through Home Assistant.', 'text/plain; charset=utf-8')
-        path = urllib.parse.urlsplit(self.path).path
-        if path in ('/', '/index.html'):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path in ('/', '/index.html'):
             return self.send(200, usage_page(self.base()), headers={'Cache-Control': 'no-store'})
-        if path == '/api/usage':
+        if parts.path == '/sharing':
+            return self.send(200, sharing_page(self.base(), urllib.parse.parse_qs(parts.query)),
+                             headers={'Cache-Control': 'no-store'})
+        if parts.path == '/api/usage':
             rows, alerts = usage_rows()
             return self.send(200, json.dumps({'pages': rows, 'alerts': alerts}, indent=1), 'application/json')
         self.not_found()
@@ -701,14 +982,23 @@ class UsageHandler(Handler):
         if origin and origin != 'null' and urllib.parse.urlsplit(origin).netloc != host:
             return self.send(403, 'Cross-site request refused.', 'text/plain; charset=utf-8')
         action = urllib.parse.urlsplit(self.path).path.strip('/')
-        raw = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 4096)).decode(errors='replace')
-        form = urllib.parse.parse_qs(raw)
-        kind, key = (form.get('kind') or [''])[0], (form.get('key') or [''])[0]
+        raw = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 8192)).decode(errors='replace')
+        form = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+        if action == 'sharing':
+            kind, result = sharing_post(self.base(), form)
+            if kind == 'redirect':
+                return self.send(303, '', headers={'Location': f'{self.base()}/{result}'})
+            if kind == 'page':
+                return self.send(200, result, headers={'Cache-Control': 'no-store'})
+            return self.send(400, page_shell('Sharing', f'<p>{esc(result)}</p><p><a href="{self.base()}/">'
+                                                        '← Portal usage</a></p>'))
+        kind, key = form.get('kind', ''), form.get('key', '')
         if action not in ('pause', 'resume') or kind not in usage_mod.KINDS or not key:
             return self.send(400, 'Bad request.', 'text/plain; charset=utf-8')
         U.set_paused(kind, key, action == 'pause')
         log(f'usage page: {action} {kind}:{key}')
         self.send(303, '', headers={'Location': self.base() + '/'})
+
 
 
 def find_panel_path():
