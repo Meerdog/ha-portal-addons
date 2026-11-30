@@ -17,6 +17,25 @@ it. When the slot ends, each setting it still holds goes back: the mode and brig
 what they were, the screen off (or back on, for a slot that turns it off). Slots can run
 past midnight. They're kept in the add-on's own data, in Home Assistant's time zone.
 
+## Status mode and alerts
+The Status mode (frame release 13 or newer) shows a tile for each entity you give the label
+**Art Matrix** in Home Assistant (an entity's settings > Labels). Alerts come from your
+automations as events:
+
+```yaml
+action:
+  - event: art_matrix_alert
+    event_data:
+      id: back_door     # optional; the same id replaces or clears it
+      level: urgent     # info | heads_up | urgent
+      title: Back door
+      line1: Open 30 min
+```
+
+`art_matrix_alert_clear` (with an `id`, or none for all) clears them. While
+`input_boolean.art_matrix_quiet` is on, info and heads-up alerts wait on the Status screen;
+urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
+
 ## Options
 - `media_player`: the WiiM's entity.
 - `frame_token`: must match the token in the frame's settings.
@@ -26,6 +45,8 @@ past midnight. They're kept in the add-on's own data, in Home Assistant's time z
 - `history`, `history_stop`: the weather and train log (on, Stony Brook by default).
   The database is `/share/art_matrix/history.db`.
 - `auto_update_*`: fetch new frame plugins from the home portal by itself.
+- `status_*`: the Status mode's label, temperature and battery thresholds, update tiles.
+- `alert_*`: how long alerts hold the screen, quiet brightness, urgent wakes the screen.
 
 ## Moving from a local copy
 Stop the local add-on first, then copy its Configuration options and its Network port

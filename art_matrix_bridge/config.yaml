@@ -1,5 +1,5 @@
 name: Art Matrix Bridge
-version: "0.7.0"
+version: "0.8.0"
 slug: art_matrix_bridge
 description: Sends the WiiM's album art to the Pimoroni Art Matrix as a 128x128 image, the moment it changes.
 url: https://github.com/Meerdog/ha-portal-addons
@@ -44,6 +44,13 @@ options:
   auto_update_minutes: 5
   auto_update_cf_client_id: ""
   auto_update_cf_client_secret: ""
+  status_label: Art Matrix
+  status_battery_low: 20
+  status_show_updates: true
+  alert_info_seconds: 10
+  alert_heads_up_seconds: 30
+  alert_quiet_brightness_floor: 30
+  alert_urgent_wakes_screen: true
 schema:
   media_player: str
   art_size: int(32,256)
@@ -67,3 +74,12 @@ schema:
   auto_update_minutes: int(1,1440)?
   auto_update_cf_client_id: str?
   auto_update_cf_client_secret: password?
+  status_label: str?
+  status_temp_low: float?
+  status_temp_high: float?
+  status_battery_low: int(1,99)?
+  status_show_updates: bool?
+  alert_info_seconds: int(3,600)?
+  alert_heads_up_seconds: int(3,3600)?
+  alert_quiet_brightness_floor: int(0,100)?
+  alert_urgent_wakes_screen: bool?

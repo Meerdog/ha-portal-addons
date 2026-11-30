@@ -50,6 +50,12 @@ the brightness and switch the screen on or off, for example screen on at 8:00
 with Weather and off at 9:30. The knob, the remote or a new album still win
 during a slot; at its end the rest goes back.
 
+Status mode and alerts (see home.py and alerts.py)
+  GET  /home                  the Status screen's tiles, from entities labelled
+                              "Art Matrix" in Home Assistant, and alerts waiting
+  Alerts come from Home Assistant automations as art_matrix_alert events and
+  reach the frame in the long-poll (X-Alert-* headers).
+
 Home Assistant controls (see controls.py): the add-on makes helpers for the
 frame's mode, brightness, auto dim, screen and MBTA stop, and passes changes
 to the frame in the same long-poll (X-Ctl headers). The frame reports what it
@@ -78,6 +84,8 @@ from photos import PhotoLibrary
 from updates import PluginStore, UploadError, unpack
 from weather import Weather
 from wxmap import RadarMap
+from home import Home
+from alerts import Alerts
 from sky import Sky
 from autoupdate import AutoUpdate
 from history import History
@@ -168,6 +176,15 @@ def load_options():
         "auto_update_minutes": 5,
         "auto_update_cf_client_id": "",
         "auto_update_cf_client_secret": "",
+        "status_label": "Art Matrix",
+        "status_temp_low": None,
+        "status_temp_high": None,
+        "status_battery_low": 20,
+        "status_show_updates": True,
+        "alert_info_seconds": 10,
+        "alert_heads_up_seconds": 30,
+        "alert_quiet_brightness_floor": 30,
+        "alert_urgent_wakes_screen": True,
     }
     try:
         with open(OPTIONS_PATH) as f:
@@ -178,6 +195,15 @@ def load_options():
 
 
 OPT = load_options()
+
+
+def _opt_num(name):
+    """A number option that may be left empty."""
+    try:
+        value = OPT.get(name)
+        return None if value in (None, "") else float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def ascii_fold(text, limit=80):
@@ -362,6 +388,15 @@ class Bridge:
         self.test_task = None
         self.entity_problem = ""
         self.controls.post_state = self.post_state
+        self.home = Home(OPT.get("status_label") or "Art Matrix", OPT.get("weather_entity") or "",
+                         (_opt_num("status_temp_low"), _opt_num("status_temp_high")),
+                         _opt_num("status_battery_low") or 20, bool(OPT.get("status_show_updates", True)))
+        self.alerts = Alerts(self.wake_frame, self.post_state,
+                             info_s=_opt_num("alert_info_seconds") or 10,
+                             heads_up_s=_opt_num("alert_heads_up_seconds") or 30,
+                             floor=int(_opt_num("alert_quiet_brightness_floor") or 0),
+                             wake=bool(OPT.get("alert_urgent_wakes_screen", True)))
+        self.controls.on_extra = self.on_extra_helper
 
     # ---- Home Assistant side -------------------------------------------------
 
@@ -396,7 +431,8 @@ class Bridge:
                         if msg.type != aiohttp.WSMsgType.TEXT:
                             continue
                         data = json.loads(msg.data)
-                        if link.got(data) or self.controls.on_event(data):
+                        if (link.got(data) or self.controls.on_event(data)
+                                or self.home.on_event(data) or self.alerts.on_event(data)):
                             continue
                         if data.get("id") == 1 and data.get("type") == "result":
                             states = data.get("result") or []
@@ -419,6 +455,8 @@ class Bridge:
                                 LOG.warning(self.entity_problem)
                             # its calls are answered by this loop, so it runs beside it
                             spawn(self.controls.attach(link, states))
+                            spawn(self.home.attach(link, states))
+                            spawn(self.alerts.attach(link))
                         elif data.get("type") == "event" and data.get("id") == 2:
                             to_state = (((data.get("event") or {}).get("variables") or {})
                                         .get("trigger") or {}).get("to_state")
@@ -430,7 +468,15 @@ class Bridge:
                 LOG.warning("Home Assistant closed the connection (%s), retrying",
                             ws.close_code if ws is not None else "?")
             self.controls.detach()
+            self.home.detach()
+            self.alerts.detach()
             await asyncio.sleep(3)
+
+    def on_extra_helper(self, entity, state):
+        """A helper of ours that isn't one of the frame's controls."""
+        from controls import QUIET
+        if entity == QUIET:
+            self.alerts.set_quiet(state == "on")
 
     def on_state(self, st):
         self.timings["ha_event"] = time.monotonic()
@@ -607,6 +653,8 @@ class Bridge:
             "X-Album": s["album"] or "-",
             "X-Plugin-Version": self.plugin.version or "none",
             **self.controls.header(),
+            **self.home.header(),
+            **self.alerts.header(),
             "Cache-Control": "no-store",
         }
 
@@ -628,13 +676,17 @@ class Bridge:
         if "bid" in request.query:
             self.note_frame(request.query)
         self.controls.on_report(request.query)
+        self.alerts.on_report(request.query)
         self.on_test_step(request.query)
         # the preview page doesn't take part in controls: its rev never holds it up
         ctl = request.query.get("cr", str(self.controls.rev)) if "show" in request.query else None
+        # an older frame plugin doesn't send ar: alerts never hold it up either
+        arev = request.query.get("ar") if "show" in request.query else None
 
         def news():
             return (self.rev != have or self.plugin.version != offered
-                    or (ctl is not None and str(self.controls.rev) != ctl))
+                    or (ctl is not None and str(self.controls.rev) != ctl)
+                    or (arev is not None and str(self.alerts.rev) != arev))
 
         offered = self.plugin.version
         if not news():
@@ -996,6 +1048,30 @@ class Bridge:
             return web.json_response({"ok": True, **self.schedule_view()}, headers={"Cache-Control": "no-store"})
         return web.json_response(self.schedule_view(), headers={"Cache-Control": "no-store"})
 
+    # ---- status mode and alerts ----------------------------------------------------
+
+    async def handle_home(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        body = self.home.answer()
+        body["waiting"] = self.alerts.waiting()
+        body["quiet"] = self.alerts.quiet
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+    async def handle_alert_test(self, request):
+        """The add-on page's test buttons (and Clear)."""
+        form = await request.post()
+        level = form.get("level", "heads_up")
+        if level == "clear":
+            self.alerts.clear()
+        else:
+            self.alerts.add({"id": f"test_{level}", "level": level, "title": {
+                "info": "Test info", "heads_up": "Washer", "urgent": "Back door"}.get(level, "Test"),
+                "line1": {"info": "Just so you know", "heads_up": "The load is done",
+                          "urgent": "Open 30 min"}.get(level, ""),
+                "line2": "A test from the add-on", "icon": {"heads_up": "washer", "urgent": "door"}.get(level, "bell")})
+        return web.json_response(self.status())
+
     # ---- star map ---------------------------------------------------------------
 
     async def handle_sky(self, request):
@@ -1083,6 +1159,8 @@ class Bridge:
             "auto": self.auto.summary(),
             "controls": self.controls.summary(),
             "schedule": self.schedule.summary(),
+            "home": self.home.summary(),
+            "alerts": self.alerts.summary(),
             "ha": self.ha_status,
             "entity_problem": self.entity_problem,
         }
@@ -1271,6 +1349,14 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <p id=sky class=muted>Not used yet.</p>
 </section>
 <section>
+  <h2>Status mode and alerts</h2>
+  <p class=muted>Tiles are the entities with the label <b id=hlabel>Art Matrix</b> in Home Assistant (an entity's settings &gt; Labels). Alerts come from automations: see the README.</p>
+  <p id=hsum class=muted>Waiting for Home Assistant.</p>
+  <ul id=htiles></ul>
+  <p id=alnow class=muted></p>
+  <p><button data-al=info>Test info</button> <button data-al=heads_up>Test heads-up</button> <button data-al=urgent>Test urgent</button> <button class=quiet data-al=clear>Clear all alerts</button></p>
+</section>
+<section>
   <h2>Home Assistant controls</h2>
   <p id=ctl class=muted>Waiting for Home Assistant.</p>
 </section>
@@ -1365,6 +1451,14 @@ async function refresh(){
       +`. MBTA calls in the last minute: ${m.calls_last_minute} (limit 20 without a key).`;
     const w=s.weather;
     $('wx').textContent=w.asked_ago_s===null?`Entity: ${w.entity||'not set'}. Not used yet.`:`${w.status}. Frame last asked ${ago(w.asked_ago_s)}.`;
+    const h=s.home,al=s.alerts;
+    $('hlabel').textContent=h.label;
+    $('hsum').textContent=h.problem||`${h.entities} labelled. On screen: ${h.summary.text}`+(h.more?` (${h.more} more not shown)`:'')+'.';
+    $('hsum').className=h.problem?'bad':'muted';
+    const tl=h.tiles.map(t=>`<li>${esc(t.n)} ${esc(t.v)} <span class=muted>(${t.l})</span></li>`).join('');
+    if($('htiles').innerHTML!==tl)$('htiles').innerHTML=tl;
+    $('alnow').textContent=(al.showing?`On the frame: ${al.showing.title} (${al.showing.level}). `:'No alert on the frame. ')
+      +(al.waiting.length?`Waiting: ${al.waiting.map(w=>w.title).join(', ')}. `:'')+(al.quiet?'Quiet hours are on.':'');
     const k=s.sky;
     $('sky').textContent=k.asked_ago_s===null?`Place: ${k.where}. Not used yet.`:`Sky over ${k.status}. Frame last asked ${ago(k.asked_ago_s)}.`;
     const a=s.auto;
@@ -1430,6 +1524,10 @@ $('tstop').onclick=()=>act('stop');
 $('treset').onclick=()=>act('reset');
 $('tgrid').onclick=e=>{const b=e.target.closest('[data-a]');if(b)act(b.dataset.a,b.dataset.i);};
 let wxrev=-1;
+document.querySelectorAll('[data-al]').forEach(b=>b.onclick=async()=>{
+  const fd=new FormData();fd.append('level',b.dataset.al);
+  try{await fetch('alert/test',{method:'POST',body:fd});}catch(e){}
+  refresh();});
 function hm12(h,m){return `${h%12||12}:${String(m).padStart(2,'0')} ${h<12?'AM':'PM'}`;}
 async function refreshMap(force){
   try{
@@ -1576,6 +1674,7 @@ async def main():
     app.router.add_get("/weather", bridge.handle_weather)
     app.router.add_get("/weather/map.png", bridge.handle_weather_map)
     app.router.add_get("/sky", bridge.handle_sky)
+    app.router.add_get("/home", bridge.handle_home)
     app.router.add_get("/plugin/manifest", bridge.handle_manifest)
     app.router.add_get("/plugin/file/{plugin}/{name}", bridge.handle_plugin_file)
 
@@ -1584,6 +1683,7 @@ async def main():
     panel.router.add_post("/upload", bridge.handle_upload)
     panel.router.add_get("/status", bridge.handle_status)
     panel.router.add_get("/weather/map.png", bridge.handle_panel_map)
+    panel.router.add_post("/alert/test", bridge.handle_alert_test)
     panel.router.add_get("/weather/map", bridge.handle_panel_map_info)
     panel.router.add_get("/history", bridge.handle_history)
     panel.router.add_get("/history/history.db", bridge.handle_history_db)
@@ -1603,6 +1703,7 @@ async def main():
     panel_runner = web.AppRunner(panel, access_log=None)
     await panel_runner.setup()
     await web.TCPSite(panel_runner, "0.0.0.0", 8100).start()
+    asyncio.create_task(bridge.alerts.run())
     LOG.info("Home Assistant token: %s", f"found in {TOKEN_FROM}, {len(TOKEN)} characters"
              if TOKEN else "MISSING (looked in the environment and /run/s6/container_environment)")
     LOG.info("listening on :8099 (frame) and :8100 (Home Assistant sidebar)")

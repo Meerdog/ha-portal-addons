@@ -9,6 +9,7 @@ show up under Settings > Devices & services > Helpers, and on any dashboard):
   input_boolean.art_matrix_screen     screen on / off
   input_select.art_matrix_mbta_stop   home stop for MBTA mode
   sensor.art_matrix_showing           what's on the frame now (read only)
+  input_boolean.art_matrix_quiet      quiet hours for alerts (see alerts.py)
 
 How changes travel, without loops:
 - `desired` is what Home Assistant wants. A change to a helper that differs
@@ -62,7 +63,7 @@ AUTOMATIC = "Automatic"
 FRIENDLY = {"wiim_art": "Album art", "nate_photos": "Photos", "nate_tessellate": "Tessellations",
             "nate_mbta": "MBTA", "nate_metamorph": "Metamorphosis", "nate_weather": "Weather",
             "nate_starmap": "Star map", "nate_aquarium": "Fish tank", "nate_zen": "Zen garden",
-            "nate_jungle": "Rainforest", "ha_photos": "Photos", "tessellate": "Tessellations",
+            "nate_jungle": "Rainforest", "nate_status": "Status", "ha_photos": "Photos", "tessellate": "Tessellations",
             "mbta": "MBTA", "gravity_clock_classic": "Clock", "domain_warp": "Domain warp"}
 
 MODE = "input_select.art_matrix_mode"
@@ -71,6 +72,7 @@ AUTO_DIM = "input_boolean.art_matrix_auto_dim"
 SCREEN = "input_boolean.art_matrix_screen"
 STOP = "input_select.art_matrix_mbta_stop"
 SHOWING = "sensor.art_matrix_showing"
+QUIET = "input_boolean.art_matrix_quiet"
 
 # (entity, create message). The helper's id is the slug of its name, so the
 # names below give exactly the entity ids above.
@@ -86,6 +88,8 @@ HELPERS = [
               "icon": "mdi:television-ambient-light"}),
     (STOP, {"type": "input_select/create", "name": "Art Matrix MBTA stop",
             "options": ORANGE, "icon": "mdi:train"}),
+    (QUIET, {"type": "input_boolean/create", "name": "Art Matrix quiet",
+             "icon": "mdi:bell-sleep"}),
 ]
 FIELD = {MODE: "mode", BRIGHTNESS: "bri", AUTO_DIM: "ad", SCREEN: "scr", STOP: "stop"}
 FIELDS = ("mode", "bri", "ad", "scr", "stop")
@@ -117,6 +121,7 @@ class Controls:
         self.showing_sent = None
         self.quiet_mode = False              # ignore the select's own churn while we refill it
         self.post_state = None               # async (entity, state, attributes) -> None
+        self.on_extra = None                 # (entity, state): our helpers that aren't controls
 
     # ---- saved home stop ----------------------------------------------------
 
@@ -172,6 +177,10 @@ class Controls:
             return
         self.sub_id = reply.get("id")
         self.ready, self.error = True, ""
+        if self.on_extra is not None:
+            for entity, _ in HELPERS:
+                if entity not in FIELD and entity in have:
+                    self.on_extra(entity, have[entity].get("state"))
         # helpers already hold their last values; the frame is the truth until
         # someone changes one, so only line them up with what we know
         await self.sync_helpers()
@@ -211,6 +220,10 @@ class Controls:
 
     def on_helper(self, entity, state):
         field = FIELD.get(entity)
+        if field is None:
+            if self.on_extra is not None:
+                self.on_extra(entity, state)
+            return
         if field == "mode" and self.quiet_mode:
             return
         value = self.parse(field, state) if field else None

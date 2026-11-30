@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0
+- Status mode: a new frame screen of tiles showing how the house is doing. Give any entity the
+  label "Art Matrix" in Home Assistant (option `status_label`) and it gets a tile; presence and
+  batteries are grouped, pending updates show while there are some. Goes with frame release 13.
+- Alerts: Home Assistant automations fire `art_matrix_alert` (levels info, heads_up, urgent) and
+  `art_matrix_alert_clear`. OK on the remote fires `art_matrix_alert_acked`;
+  `sensor.art_matrix_alert` shows what's on screen.
+- Quiet: a new helper `input_boolean.art_matrix_quiet` keeps info and heads-up alerts off the
+  screen; urgent ones still show.
+- New options `status_*` and `alert_*`.
+
 ## 0.7.0
 - Schedules: between two times on chosen days, show a mode, set the brightness and switch the
   screen on or off (for example screen on at 8:00 with Weather at 60 %, off at 9:30). Edited in
