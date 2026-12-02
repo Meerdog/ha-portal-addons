@@ -1,5 +1,5 @@
 name: Art Matrix Bridge
-version: "0.8.0"
+version: "0.8.1"
 slug: art_matrix_bridge
 description: Sends the WiiM's album art to the Pimoroni Art Matrix as a 128x128 image, the moment it changes.
 url: https://github.com/Meerdog/ha-portal-addons

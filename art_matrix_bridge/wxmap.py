@@ -150,10 +150,34 @@ def clean_radar(img):
     return img
 
 
+# The radar's own colours run from cyan and blue (light) through green, yellow
+# and red (heavy). The map's coast and shallow sea are the same blues, so on
+# the panel light rain looked like part of the map. The echoes are recoloured
+# to a ramp with no blue in it, light to heavy (the frame's key shows the same
+# colours), and get a thin dark edge so they sit on top of the map.
+RAMP = ((120, 210, 120), (40, 175, 70), (250, 225, 50), (255, 145, 30), (235, 45, 45), (230, 70, 230))
+EDGE = (6, 10, 16, 170)
+
+
+def _level(r, g, b):
+    """0 (lightest) .. 5 from the radar's colour."""
+    if r > 150 and b > 150 and g < 120:
+        return 5                      # magenta and up: hail cores
+    if r > 180 and g > 170 and b < 120:
+        return 2                      # yellows
+    if r > 180 and g > 80 and b < 100:
+        return 3                      # oranges
+    if r > 150 and g < 80:
+        return 4                      # reds
+    if b > 120 and b >= g - 10:
+        return 0                      # cyans and blues: under about 20 dBZ
+    return 1                          # greens
+
+
 def shrink_radar(img):
     """The radar square, cleaned of specks and shrunk to 128 px, with
     see-through edges made solid or clear (no muddy half-colours on the
-    panel). Also the share of the map with rain."""
+    panel), recoloured (RAMP) and edged. Also the share of the map with rain."""
     small = clean_radar(img).convert("RGBa").resize((OUT, OUT), Image.BOX).convert("RGBA")
     px = small.load()
     wet = 0
@@ -163,10 +187,13 @@ def shrink_radar(img):
             if a < 64:
                 px[x, y] = (0, 0, 0, 0)
             else:
-                if b > 150 and r < 60 and g < 120:
-                    r, g, b = 70, 170, 255     # the darkest blue echoes would vanish into the sea
-                px[x, y] = (r, g, b, 255)
+                px[x, y] = RAMP[_level(r, g, b)] + (255,)
                 wet += 1
+    edge = small.getchannel("A").filter(ImageFilter.MaxFilter(3))
+    for y in range(OUT):
+        for x in range(OUT):
+            if px[x, y][3] == 0 and edge.getpixel((x, y)):
+                px[x, y] = EDGE
     return small, wet / (OUT * OUT)
 
 
@@ -260,7 +287,7 @@ class RadarMap:
             return {"ok": False, "status": "map off in the add-on"}
         if self.png is None:
             return {"ok": False, "rev": 0, "status": self.problem or "making the map"}
-        out = {"ok": True, "rev": self.rev, "rain": round(self.rain, 3)}
+        out = {"ok": True, "rev": self.rev, "rain": round(self.rain, 3), "key": 1}   # key: RAMP colours
         if self.valid is not None:
             tz = self.weather._tz()
             t = self.valid.astimezone(tz) if tz else self.valid.astimezone()

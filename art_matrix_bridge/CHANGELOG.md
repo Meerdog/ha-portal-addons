@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+- Weather map: rain and snow on the radar get their own colours, light green through yellow to
+  red, and a thin dark edge, so light rain is no longer the same blue as the coast and the sea.
+  The frame's map page shows a matching "Rain" key (frame release 15, Weather 0.7.1).
+
 ## 0.8.0
 - Status mode: a new frame screen of tiles showing how the house is doing. Give any entity the
   label "Art Matrix" in Home Assistant (option `status_label`) and it gets a tile; presence and
