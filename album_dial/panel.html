@@ -160,7 +160,7 @@ function fake(a){
 }
 const cover=a=>a&&a.cover?`<img src="cover/${a.id}.jpg?c=${a.cover}" alt="" loading="lazy">`:fake(a||{});
 const cardFor=id=>L.cards.find(c=>c.kind==='album'&&c.to===id);
-function target(c){ if(c.kind==='album'){const a=album(c.to);return a?a.title:'Removed album';} const s=set(c.to);return s?'Set: '+s.name:'Removed set'; }
+function target(c){ if(c.kind==='all') return 'All albums'; if(c.kind==='album'){const a=album(c.to);return a?a.title:'Removed album';} const s=set(c.to);return s?'Set: '+s.name:'Removed set'; }
 
 function toast(t){ $('toastHost').innerHTML=`<div class="toast" role="status">${esc(t)}</div>`; clearTimeout(toast.t); toast.t=setTimeout(()=>$('toastHost').innerHTML='',2600); }
 function syncUI(){
@@ -310,10 +310,10 @@ function setSheet(id){
 }
 
 function linkSheet(uid,existing){
-  let kind=existing?existing.kind:'album', to=existing?existing.to:null, q='';
+  let kind=existing?(existing.kind==='all'?'set':existing.kind):'album', to=existing?(existing.kind==='all'?'*':existing.to):null, q='';
   const draw=()=>{
     const items=kind==='album'?L.albums.filter(a=>!q||(a.title+' '+a.artist).toLowerCase().includes(q)).map(a=>{const other=cardFor(a.id);return `<button class="row" data-to="${a.id}"><span class="mini">${cover(a)}</span><span class="t"><b>${esc(a.title)}</b><span>${esc(a.artist)}${other&&(!existing||other.uid!==existing.uid)?' · has a card':''}${a.uri?'':' · no link'}</span></span><span class="radio ${to===a.id?'on':''}"></span></button>`;})
-      :L.sets.map(s=>`<button class="row" data-to="${s.id}"><span class="t"><b>${esc(s.name)}</b><span>${s.albums.length} albums</span></span><span class="radio ${to===s.id?'on':''}"></span></button>`);
+      :[`<button class="row" data-to="*"><span class="t"><b>All albums</b><span>Back to every album on the Dial</span></span><span class="radio ${to==='*'?'on':''}"></span></button>`].concat(L.sets.map(s=>`<button class="row" data-to="${s.id}"><span class="t"><b>${esc(s.name)}</b><span>${s.albums.length} albums</span></span><span class="radio ${to===s.id?'on':''}"></span></button>`));
     $('pick').innerHTML=items.join('')||'<div class="empty">Nothing here yet.</div>';
     document.querySelectorAll('[data-to]').forEach(b=>b.onclick=()=>{to=b.dataset.to;draw();$('lok').disabled=false;});
   };
@@ -329,8 +329,9 @@ function linkSheet(uid,existing){
     if($('later')) $('later').onclick=()=>{ api('api/unknown/dismiss',{method:'POST',json:{uid}}).then(refresh,()=>{}); closeSheet(); };
     if($('cdel')) $('cdel').onclick=()=>{ $('cdel').textContent='Tap again to forget'; $('cdel').onclick=()=>change(api('api/cards/'+encodeURIComponent(uid),{method:'DELETE'}),'Card forgotten').then(closeSheet,()=>{}); };
     $('lok').onclick=()=>{ if(!to) return; busy($('lok'),true);
-      const name=kind==='album'?'plays '+album(to).title:'opens '+set(to).name;
-      change(api('api/cards',{method:'POST',json:{uid,kind,to}}),'Card now '+name).then(closeSheet,()=>busy($('lok'),false)); };
+      const k=kind==='set'&&to==='*'?'all':kind;
+      const name=k==='album'?'plays '+album(to).title:k==='all'?'opens all albums':'opens '+set(to).name;
+      change(api('api/cards',{method:'POST',json:{uid,kind:k,to:k==='all'?'':to}}),'Card now '+name).then(closeSheet,()=>busy($('lok'),false)); };
   });
 }
 

@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import time
+import unicodedata
 
 ID_OK = re.compile(r"^[0-9a-f]{8}$")
 ALBUM_ID = re.compile(r"^[0-9A-Za-z]{22}$")
@@ -24,6 +25,21 @@ MAX_SETS = 100
 MAX_CARDS = 500
 UNKNOWN_KEPT = 5
 TEXT_MAX = 120
+# What the Dial's firmware holds (Albums.h): name lengths in bytes, without the end mark.
+DIAL_ALBUMS = 150
+DIAL_SETS = 12
+DIAL_CARDS = 200
+DIAL_ARTIST = 31
+DIAL_TITLE = 47
+DIAL_SET = 15
+ASCII_MAP = str.maketrans({
+    "\u00df": "ss", "\u00e6": "ae", "\u00c6": "AE", "\u0153": "oe", "\u0152": "OE",
+    "\u00f8": "o", "\u00d8": "O", "\u0142": "l", "\u0141": "L", "\u0111": "d", "\u0110": "D",
+    "\u00f0": "d", "\u00de": "Th", "\u00fe": "th", "\u0131": "i",
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u2032": "'", "\u201c": '"', "\u201d": '"',
+    "\u2013": "-", "\u2014": "-", "\u2010": "-", "\u2011": "-", "\u2026": "...", "\u00d7": "x",
+    "\u00a0": " ", "\u00b7": "-", "\u2022": "-",
+})
 
 
 def new_id():
@@ -62,6 +78,16 @@ def clean_uid(text):
         return None
     uid = ":".join(hexes[i:i + 2] for i in range(0, len(hexes), 2))
     return uid if UID_OK.match(uid) else None
+
+
+def dial_ascii(text, limit):
+    """Plain ASCII for the Dial's fonts (accents dropped), on one line, cut to
+    `limit` characters."""
+    text = clean_text(text).translate(ASCII_MAP)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if ord(ch) < 128 and not unicodedata.combining(ch))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:limit].rstrip()
 
 
 class LibraryError(ValueError):
@@ -260,6 +286,8 @@ class Library:
         elif kind == "set":
             if not self.set(to):
                 raise LibraryError("Pick a set for the card.")
+        elif kind == "all":
+            to = ""  # back to every album on the Dial
         else:
             raise LibraryError("A card plays an album or opens a set.")
         card = self.card(uid)
@@ -329,7 +357,7 @@ class Library:
                 if not a or not a.get("uri"):
                     continue
                 wanted.append(a["id"])
-            cards.append({"u": c["uid"], "k": "a" if c["kind"] == "album" else "s", "t": c["to"]})
+            cards.append({"u": c["uid"], "k": {"album": "a", "set": "s"}.get(c["kind"], "*"), "t": c["to"]})
         seen, albums = set(), []
         for aid in wanted:
             if aid in seen:
@@ -339,6 +367,164 @@ class Library:
             albums.append({"id": a["id"], "u": a["uri"], "t": a["title"], "r": a["artist"],
                            "y": a.get("year") or 0, "c": a.get("cover") or 0})
         return {"rev": self.rev, "sets": out_sets, "albums": albums, "cards": cards}
+
+    # ---- the Dial's own list (firmware 0.15) --------------------------------
+
+    def dial_names(self):
+        """{set id: the name the Dial knows it by}, for the sets shown on the
+        Dial, in order, at most DIAL_SETS. Names are ASCII, short, without
+        commas (the Dial's list separates sets with them) and unique."""
+        names, used = {}, set()
+        for s in self.data["sets"]:
+            if not s.get("dial", True) or len(names) >= DIAL_SETS:
+                continue
+            base = dial_ascii(s["name"].replace(",", " "), DIAL_SET) or "Set"
+            name, n = base, 2
+            while name.casefold() in used or name == "*":
+                tail = str(n)
+                name = base[:DIAL_SET - len(tail)].rstrip() + tail
+                n += 1
+            used.add(name.casefold())
+            names[s["id"]] = name
+        return names
+
+    def dial_albums(self):
+        """The albums the Dial holds: every album with a Spotify link (the
+        Dial's knob goes through all of them, and its sets are views of
+        them), at most DIAL_ALBUMS. Past that, albums in a Dial set or on a
+        card come first, then the newest. In year order, which is the Dial's
+        first sort."""
+        linked = [a for a in self.data["albums"] if spotify_album_id(a.get("uri"))]
+        if len(linked) > DIAL_ALBUMS:
+            keep = {aid for s in self.data["sets"] if s.get("dial", True) for aid in s["albums"]}
+            keep |= {c["to"] for c in self.data["cards"] if c["kind"] == "album"}
+            linked.sort(key=lambda a: (a["id"] not in keep, -int(a.get("added") or 0)))
+            linked = linked[:DIAL_ALBUMS]
+        linked.sort(key=lambda a: (a.get("year") or 9999, a["artist"].casefold(), a["title"].casefold()))
+        return linked
+
+    def dial_text(self):
+        """The library as the Dial's firmware reads it, line by line, so it
+        can be saved to flash as it arrives (see DIAL.md):
+        REV, then A (albums in the Dial's own /albums.txt format), C (cards),
+        V (cover versions), and END with the counts."""
+        names = self.dial_names()
+        albums = self.dial_albums()
+        lines = [f"REV {self.rev}"]
+        held = set()
+        for a in albums:
+            aid = spotify_album_id(a["uri"])
+            held.add(a["id"])
+            title = dial_ascii(a["title"], DIAL_TITLE) or "Untitled"
+            artist = dial_ascii(a["artist"], DIAL_ARTIST)
+            sets = ",".join(names[s["id"]] for s in self.data["sets"]
+                            if s["id"] in names and a["id"] in s["albums"])
+            lines.append(f"A {aid}\t{a.get('year') or 0}\t{artist}\t{title}\t{sets}")
+        cards = []
+        for c in self.data["cards"]:
+            if c["kind"] == "album":
+                a = self.album(c["to"])
+                if not a or a["id"] not in held:
+                    continue
+                to = spotify_album_id(a["uri"])
+            elif c["kind"] == "set":
+                if c["to"] not in names:
+                    continue
+                to = "=" + names[c["to"]]
+            else:
+                to = "=*"
+            cards.append(f"C {c['uid'].replace(':', '')} {to}")
+            if len(cards) >= DIAL_CARDS:
+                break
+        lines += cards
+        lines += [f"V {spotify_album_id(a['uri'])} {a.get('cover') or 0}" for a in albums if a.get("cover")]
+        lines.append(f"END {len(albums)} {len(cards)}")
+        return "\n".join(lines) + "\n"
+
+    def album_by_spotify(self, sid):
+        return next((a for a in self.data["albums"] if spotify_album_id(a.get("uri")) == sid), None)
+
+    def dial_card(self, uid, target, title="", artist="", year=None):
+        """A card paired or unpaired on the Dial itself (or by the phone app
+        through the Dial). target: a Spotify album id, "=<set name on the
+        Dial>", "=*" for every album, or "-" to forget the card."""
+        target = str(target or "").strip()
+        if not clean_uid(uid):
+            raise LibraryError("bad uid")
+        if target == "-":
+            return self.forget_card(clean_uid(uid))
+        if target == "=*":
+            return self.link_card(uid, "all", "")
+        if target.startswith("="):
+            name = target[1:].casefold()
+            sid = next((k for k, v in self.dial_names().items() if v.casefold() == name), None)
+            if not sid:
+                raise LibraryError("That set isn't on the Dial.")
+            return self.link_card(uid, "set", sid)
+        if not ALBUM_ID.match(target):
+            raise LibraryError("That isn't a Spotify album id.")
+        album = self.album_by_spotify(target)
+        if not album:
+            album = self.add_album(title or "Untitled album", artist, year, f"spotify:album:{target}")
+        return self.link_card(uid, "album", album["id"])
+
+    def dial_seed(self, text):
+        """What a Dial held before it first synced (its /albums.txt and
+        /cards.txt as A and C lines, like dial_text), merged in so nothing on
+        it is lost when it takes this library: albums this library lacks are
+        added, a matching album without a link gets the Dial's link, set
+        memberships are added (never removed) and cards this library doesn't
+        know are linked. Returns {"added", "linked", "cards"}."""
+        loose = lambda a, t: (dial_ascii(a, 200).casefold(), dial_ascii(t, 200).casefold())
+        added = linked = cards = 0
+        names = {}
+        for line in str(text or "").splitlines()[:DIAL_ALBUMS + DIAL_CARDS + 10]:
+            if line.startswith("A "):
+                parts = line[2:].split("\t")
+                if len(parts) < 4 or not ALBUM_ID.match(parts[0]):
+                    continue
+                sid, year, artist, title = parts[:4]
+                album = self.album_by_spotify(sid)
+                if not album:
+                    album = next((a for a in self.data["albums"] if not spotify_album_id(a.get("uri"))
+                                  and loose(a["artist"], a["title"]) == loose(artist, title)), None)
+                    if album:
+                        album["uri"] = f"spotify:album:{sid}"
+                        album["year"] = album.get("year") or clean_year(year)
+                        linked += 1
+                    elif len(self.data["albums"]) < MAX_ALBUMS and clean_text(title):
+                        album = self.add_album(title, artist, year, f"spotify:album:{sid}", save=False)
+                        added += 1
+                    else:
+                        continue
+                for name in (parts[4] if len(parts) > 4 else "").split(","):
+                    name = clean_text(name, 40)
+                    if not name:
+                        continue
+                    key = name.casefold()
+                    if key not in names:
+                        dial = {v.casefold(): k for k, v in self.dial_names().items()}
+                        s = self.set(dial[key]) if key in dial else next(
+                            (x for x in self.data["sets"] if x["name"].casefold() == key), None)
+                        if not s and len(self.data["sets"]) < MAX_SETS:
+                            s = {"id": new_id(), "name": name, "dial": True, "sort": "added", "albums": []}
+                            self.data["sets"].append(s)
+                        names[key] = s
+                    s = names[key]
+                    if s and album["id"] not in s["albums"]:
+                        s["albums"].append(album["id"])
+            elif line.startswith("C "):
+                parts = line[2:].split(" ", 1)
+                uid = clean_uid(parts[0])
+                if len(parts) < 2 or not uid or self.card(uid):
+                    continue
+                try:
+                    self.dial_card(uid, parts[1].strip())
+                    cards += 1
+                except LibraryError:
+                    pass
+        self.save()
+        return {"added": added, "linked": linked, "cards": cards}
 
     # ---- CSV -----------------------------------------------------------------
 

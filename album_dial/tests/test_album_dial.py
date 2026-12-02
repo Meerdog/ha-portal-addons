@@ -196,3 +196,113 @@ async def test_panel_is_ingress_only(aiohttp_client, app_obj):
     panel = await aiohttp_client(albumdial.panel_app(app_obj))
     r = await panel.get("/api/library")
     assert r.status == 403
+
+
+# ---- firmware 0.15: the plain-text library --------------------------------------
+
+def parse_dial_text(text):
+    lines = text.splitlines()
+    assert lines[0].startswith("REV ") and lines[-1].startswith("END ")
+    a = [ln[2:] for ln in lines if ln.startswith("A ")]
+    c = [ln[2:] for ln in lines if ln.startswith("C ")]
+    v = [ln[2:] for ln in lines if ln.startswith("V ")]
+    assert lines[-1] == f"END {len(a)} {len(c)}"
+    return a, c, v
+
+
+def test_dial_text_names_and_limits(tmp_path):
+    lib = Library(str(tmp_path / "lib.json"))
+    long_set = lib.save_set(None, "Saturday mornings, slow")
+    twin = lib.save_set(None, "Saturday mornings, fast")
+    hidden = lib.save_set(None, "Hidden", dial=False)
+    a = lib.add_album("Sœurs de l’été — a very long title that goes past what fits", "Björk Ødegård",
+                      1997, "spotify:album:"+AID1, [long_set["id"], twin["id"], hidden["id"]])
+    lib.add_album("No link", "Someone")
+    lib.add_album("Second", "Ada Quill", 1990, "spotify:album:"+AID2)
+    lib.link_card("04:A1:B2:C3", "album", a["id"])
+    lib.link_card("04:11:22:33", "set", twin["id"])
+    lib.link_card("04:99:88:77", "all", "")
+    lib.link_card("04:55:66:77", "set", hidden["id"])
+    albums, cards, _ = parse_dial_text(lib.dial_text())
+    assert albums[0].startswith(AID2 + "\t1990\tAda Quill\tSecond\t")  # by year
+    aid, year, artist, title, sets = albums[1].split("\t")
+    assert (aid, year, artist) == (AID1, "1997", "Bjork Odegard")
+    assert title.isascii() and len(title) <= 47 and title.startswith("Soeurs de l'ete - a very")
+    names = sets.split(",")
+    assert len(names) == 2 and all(len(n) <= 15 and n.isascii() for n in names)
+    assert names[0] != names[1]
+    assert sorted(cards) == sorted([f"04A1B2C3 {AID1}", f"04112233 ={names[1]}", "04998877 =*"])
+    assert len(albums) == 2  # the album without a link stays off
+
+
+def test_dial_card_from_the_dial(tmp_path):
+    lib = Library(str(tmp_path / "lib.json"))
+    s = lib.save_set(None, "Jazz")
+    lib.add_album("Known", "Ada", 2001, "spotify:album:"+AID1, [s["id"]])
+    lib.dial_card("04A1B2C3", AID1)
+    assert lib.card("04:A1:B2:C3")["kind"] == "album"
+    lib.dial_card("04A1B2C3", "=jazz")
+    assert lib.card("04:A1:B2:C3") == {**lib.card("04:A1:B2:C3"), "kind": "set", "to": s["id"]}
+    lib.dial_card("04A1B2C3", "=*")
+    assert lib.card("04:A1:B2:C3")["kind"] == "all"
+    lib.dial_card("04A1B2C4", AID2, "From the Dial", "Mara Vell", 1988)
+    assert lib.album_by_spotify(AID2)["title"] == "From the Dial"
+    lib.dial_card("04A1B2C3", "-")
+    assert lib.card("04:A1:B2:C3") is None
+    with pytest.raises(LibraryError):
+        lib.dial_card("04A1B2C3", "=Nope")
+    with pytest.raises(LibraryError):
+        lib.dial_card("xyz", AID1)
+
+
+async def test_dial_text_routes(aiohttp_client, app_obj):
+    dial = await aiohttp_client(albumdial.dial_app(app_obj))
+    h = {"X-Dial-Token": "t0k"}
+    assert (await dial.get("/dial/albums.txt")).status == 401
+    app_obj.lib.add_album("Tidewater", "Ada Quill", 2024, "spotify:album:"+AID1)
+    r = await dial.get("/dial/albums.txt?rev=0", headers=h)
+    assert r.status == 200 and r.headers["Content-Length"] and r.content_type == "text/plain"
+    text = await r.text()
+    albums, cards, _ = parse_dial_text(text)
+    assert albums == [f"{AID1}\t2024\tAda Quill\tTidewater\t"]
+    rev = int(text.split()[1])
+    assert await (await dial.get(f"/dial/albums.txt?rev={rev}", headers=h)).text() == f"SAME {rev}\n"
+    assert (await dial.get(f"/dial/scover/{AID1}.jpg", headers=h)).status == 404
+    a = app_obj.lib.album_by_spotify(AID1)
+    app_obj.store_cover(a["id"], png())
+    r = await dial.get(f"/dial/scover/{AID1}.jpg", headers=h)
+    assert r.status == 200 and (await r.read())[:2] == b"\xff\xd8"
+    _, _, v = parse_dial_text(await (await dial.get("/dial/albums.txt", headers=h)).text())
+    assert v == [f"{AID1} 1"]
+    r = await dial.post("/dial/card", headers=h, json={"uid": "04A1B2C3", "target": AID1})
+    assert (await r.json())["ok"] is True
+    _, cards, _ = parse_dial_text(await (await dial.get("/dial/albums.txt", headers=h)).text())
+    assert cards == [f"04A1B2C3 {AID1}"]
+    r = await dial.post("/dial/card", headers=h, json={"uid": "04A1B2C3", "target": "=Nope"})
+    assert r.status == 400
+
+
+async def test_dial_seed(aiohttp_client, app_obj):
+    dial = await aiohttp_client(albumdial.dial_app(app_obj))
+    h = {"X-Dial-Token": "t0k"}
+    lib = app_obj.lib
+    lib.add_album("Café Nights", "Zoë Lark", None)  # from a CSV, no link yet
+    lib.add_album("Tidewater", "Ada Quill", 2024, "spotify:album:" + AID1)
+    jazz = lib.save_set(None, "Jazz")
+    aid3 = "3" * 22
+    seed = (f"A {AID2}\t1999\tZoe Lark\tCafe Nights\tJazz\n"
+            f"A {aid3}\t2010\tMara Vell\tLamplighter\tEmily,Jazz\n"
+            f"A {AID1}\t2024\tAda Quill\tTidewater\t\n"
+            f"C 04A1B2C3 {aid3}\nC 04112233 =Emily\nC 04998877 =*\nC 0455 =Nope\n")
+    r = await dial.post("/dial/seed", data=seed.encode(), headers=h)
+    d = await r.json()
+    assert (d["added"], d["linked"], d["cards"]) == (1, 1, 3)
+    cafe = lib.album_by_spotify(AID2)
+    assert cafe["title"] == "Café Nights" and cafe["year"] == 1999
+    assert cafe["id"] in jazz["albums"] and lib.album_by_spotify(aid3)["id"] in jazz["albums"]
+    emily = next(s for s in lib.data["sets"] if s["name"] == "Emily")
+    assert lib.card("04:11:22:33")["to"] == emily["id"]
+    assert len(lib.data["albums"]) == 3
+    # a second seed changes nothing
+    d = await (await dial.post("/dial/seed", data=seed.encode(), headers=h)).json()
+    assert (d["added"], d["linked"], d["cards"]) == (0, 0, 0)

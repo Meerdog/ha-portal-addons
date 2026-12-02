@@ -11,13 +11,24 @@ that start them. Open **Albums** in the sidebar (it works on the phone app too) 
   to an album or a set. Cards paired on the Dial itself show up here too.
 - **Import or export a CSV** with Artist, Album, Year, Album URI and Set columns.
 
-The Dial fetches the library and 240 x 240 covers over Wi-Fi from port 8097 and only
-downloads again when something changed. The add-on never sends the WiiM a command.
+The Dial (firmware 0.15 or newer) checks port 8097 about once a minute, and every
+10 seconds for two minutes after a new card is tapped, and only downloads again when
+something changed. It takes the whole album list (every album with a Spotify link, up
+to 150), the sets shown on the Dial (up to 12) and the cards, and fetches 240 x 240
+covers from here before trying Spotify. Cards paired on the Dial, or through the phone
+app, are sent here first, so nothing paired on the Dial is lost. Once the Dial syncs
+with Home Assistant, this page holds the list: an album list sent from the phone app
+is replaced at the next check. The add-on never sends the WiiM a command.
+
+The Dial finds the add-on by itself when its Home Assistant webhook (`hook`) is set:
+it uses the same host on port 8097. To point it elsewhere, set `lib` on the Dial to
+the add-on's address (`http://<host>:8097`), or `off` to stop syncing.
 
 ## Options
 - `media_player`: the WiiM's entity, for "Use what's playing now".
 - `dial_token`: a word the Dial sends with each request (`X-Dial-Token`). Set the same
-  one on the Dial. Without it, anyone on your home network can read the library.
+  one on the Dial as `libkey`. Without it, anyone on your home network can read the
+  library (album names and cards, nothing else).
 - `card_events`: fires an `album_dial_card` event in Home Assistant on each card tap
   (`uid`, `known`, and `kind`/`to` for a linked card), for automations.
 

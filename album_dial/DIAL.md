@@ -35,3 +35,41 @@ Answers `{"k": "a", "t": "<album id>", "uid": "...", "rev": 43}`.
 
 ## GET /dial/ping
 `{"rev": 42, "app": "album_dial"}`, to check the address and token in the Dial's setup.
+
+## Firmware 0.15: the plain-text library
+
+The Dial keeps its list as lines in its flash, so it takes the library in the same
+shape and writes it to a file as it arrives (no JSON parsing, little memory).
+
+### GET /dial/albums.txt?rev=N
+- Same rev: one line, `SAME 42`.
+- Otherwise, with a Content-Length:
+  ```
+  REV 42
+  A <spotify album id>\t<year>\t<artist>\t<title>\t<set>,<set>
+  C <card uid, hex without colons> <spotify album id | =<set> | =*>
+  V <spotify album id> <cover version>
+  END <albums> <cards>
+  ```
+  `A` lines are exactly the Dial's `/albums.txt` lines: every album with a Spotify link,
+  at most 150, by year. Names are plain ASCII, the artist at most 31 characters, the
+  title 47, a set 15 (no commas, unique). Only sets shown on the Dial, at most 12.
+  `=*` is a card that goes back to every album. `V` lines are for albums with a cover
+  here; when the version changes, the Dial drops its copy and fetches it again. The
+  Dial applies the file only if `END` matches what it counted.
+
+### GET /dial/scover/{spotify album id}.jpg
+The 240 px cover by Spotify id (404 if there is none yet: the Dial then asks Spotify).
+
+### POST /dial/card `{"uid": "04A1B2C3", "target": "<id | =Set | =* | ->", "title", "artist", "year"}`
+A card paired (or, with `-`, unpaired) on the Dial or through the phone app. The Dial
+sends these before it asks for the library, so its own pairs aren't overwritten. An
+album id not in the library adds the album. Answers `{"ok": true, "rev": 43}`, or 400
+with `{"error": ...}` for one that can't be applied (the Dial drops it).
+
+### POST /dial/seed (text/plain, `A` and `C` lines as above)
+Sent once, before the Dial's first sync, and again after its list came from the phone
+app or the add-on started over: the albums and cards the Dial holds. They are merged
+in (never removed): new albums are added, an album here without a link gets the Dial's
+link when the artist and title match, set memberships are added, and cards this
+library doesn't know are linked. Answers `{"added", "linked", "cards", "rev"}`.

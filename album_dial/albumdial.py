@@ -22,7 +22,7 @@ import aiohttp
 from aiohttp import web
 
 import spotify
-from library import ID_OK, Library, LibraryError, clean_uid
+from library import ALBUM_ID, ID_OK, Library, LibraryError, clean_uid
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 LOG = logging.getLogger("album_dial")
@@ -279,7 +279,9 @@ class App:
     async def api_link_card(self, request):
         body = await read_json(request)
         to = body.get("to")
-        if not (isinstance(to, str) and ID_OK.match(to)):
+        if body.get("kind") == "all":
+            to = ""
+        elif not (isinstance(to, str) and ID_OK.match(to)):
             return refuse("Pick what the card should do.")
         try:
             card = self.lib.link_card(body.get("uid"), body.get("kind"), to)
@@ -382,6 +384,58 @@ class App:
             return refuse(str(e))
         return web.json_response({"k": "a", "t": album["id"], "uid": card["uid"], "rev": self.lib.rev})
 
+    async def dial_albums_txt(self, request):
+        """Firmware 0.15: the library as plain lines, ready for the Dial's flash."""
+        if not self.dial_ok(request):
+            raise web.HTTPUnauthorized(text="wrong dial token")
+        try:
+            have = int(request.query.get("rev", "0"))
+        except ValueError:
+            have = 0
+        rev = self.lib.rev
+        self.lib.dial_seen = {"rev": rev, "at": int(time.time())}
+        text = f"SAME {rev}\n" if have == rev else self.lib.dial_text()
+        # A plain body with its length: the Dial writes it to flash as it comes.
+        return web.Response(text=text, content_type="text/plain", charset="utf-8")
+
+    async def dial_spotify_cover(self, request):
+        """The 240 px cover by the album's Spotify id (the only id the Dial keeps)."""
+        if not self.dial_ok(request):
+            raise web.HTTPUnauthorized(text="wrong dial token")
+        sid = request.match_info["sid"]
+        album = self.lib.album_by_spotify(sid) if ALBUM_ID.match(sid) else None
+        path = self.cover_path(album["id"]) if album else None
+        if not path or not path.exists():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path)
+
+    async def dial_card(self, request):
+        """A card paired or unpaired on the Dial (or by the phone app through it)."""
+        if not self.dial_ok(request):
+            raise web.HTTPUnauthorized(text="wrong dial token")
+        body = await read_json(request)
+        known = self.lib.album_by_spotify(str(body.get("target") or ""))
+        try:
+            self.lib.dial_card(body.get("uid"), body.get("target"), body.get("title"),
+                               body.get("artist"), body.get("year"))
+        except LibraryError as e:
+            return refuse(str(e))
+        if not known and ALBUM_ID.match(str(body.get("target") or "")):
+            self.cover_wanted.set()
+        return web.json_response({"ok": True, "rev": self.lib.rev})
+
+    async def dial_seed(self, request):
+        """Firmware 0.15, once before its first sync: what the Dial held until now."""
+        if not self.dial_ok(request):
+            raise web.HTTPUnauthorized(text="wrong dial token")
+        text = (await request.read()).decode("utf-8", "replace")
+        result = self.lib.dial_seed(text)
+        LOG.info("the Dial's own list merged in: %(added)d albums added, %(linked)d links filled in, "
+                 "%(cards)d cards", result)
+        if result["added"] or result["linked"]:
+            self.cover_wanted.set()
+        return web.json_response({**result, "rev": self.lib.rev})
+
     async def dial_ping(self, request):
         if not self.dial_ok(request):
             raise web.HTTPUnauthorized(text="wrong dial token")
@@ -448,6 +502,10 @@ def dial_app(app):
     r.add_get("/dial/cover/{id}.jpg", app.dial_cover)
     r.add_post("/dial/tap", app.dial_tap)
     r.add_post("/dial/pair", app.dial_pair)
+    r.add_get("/dial/albums.txt", app.dial_albums_txt)
+    r.add_get("/dial/scover/{sid}.jpg", app.dial_spotify_cover)
+    r.add_post("/dial/card", app.dial_card)
+    r.add_post("/dial/seed", app.dial_seed)
     return d
 
 

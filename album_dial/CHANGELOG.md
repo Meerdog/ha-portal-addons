@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+- For Dial firmware 0.15: the library as plain lines (`/dial/albums.txt`), covers by
+  Spotify id, and `/dial/card` for cards paired on the Dial or through the phone app.
+- The Dial now takes every album with a Spotify link (up to 150), not only those in
+  sets, with set names it can show.
+- `/dial/seed`: before its first sync the Dial sends what it holds, so nothing on it is
+  lost; albums imported without a link get the Dial's link.
+- A card can now go back to all albums.
+
 ## 0.1.0
 - First version: Albums sidebar page with Albums, Sets and Cards, adding albums from a
   Spotify link or what the WiiM is playing, set order and Dial visibility, card linking

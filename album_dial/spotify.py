@@ -21,7 +21,7 @@ PAGE_HOST = "open.spotify.com"
 SHORT_HOSTS = {"spotify.link", "spotify.app.link"}
 COVER_HOSTS = ("i.scdn.co", "mosaic.scdn.co")
 COVER_SIZE = 240
-HEADERS = {"User-Agent": "AlbumDial/0.1 (Home Assistant add-on)", "Accept-Language": "en"}
+HEADERS = {"User-Agent": "AlbumDial/0.2 (Home Assistant add-on)", "Accept-Language": "en"}
 MAX_PAGE = 2_000_000
 MAX_IMAGE = 8_000_000
 
