@@ -132,15 +132,24 @@ class _Memo:
             self.items.popitem(last=False)
 
 
+async def _read_all(r, limit, what="answer"):
+    """The whole body, however many pieces it comes in. (A single
+    content.read(n) returns only what has arrived so far, often 16 KB.)"""
+    body = bytearray()
+    async for chunk in r.content.iter_chunked(65536):
+        body += chunk
+        if len(body) > limit:
+            raise LookupError(f"{what} too big")
+    return bytes(body)
+
+
 async def _json(session, url, params):
     async with session.get(url, params=params, headers=HEADERS, timeout=TIMEOUT) as r:
         if r.status == 404:
             return None
         if r.status != 200:
             raise LookupError(f"{urlsplit(url).hostname} answered {r.status}")
-        body = await r.content.read(MAX_JSON + 1)
-        if len(body) > MAX_JSON:
-            raise LookupError("answer too big")
+        body = await _read_all(r, MAX_JSON)
         import json
         return json.loads(body)
 
@@ -207,10 +216,7 @@ class ArtistPhotos:
         async with self.session.get(url, headers=HEADERS, timeout=TIMEOUT, allow_redirects=False) as r:
             if r.status != 200:
                 raise LookupError(f"photo answered {r.status}")
-            body = await r.content.read(MAX_IMAGE + 1)
-            if len(body) > MAX_IMAGE:
-                raise LookupError("photo too big")
-            return body
+            return await _read_all(r, MAX_IMAGE, "photo")
 
 
 class Lyrics:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1
+- Artist photos and lyrics now arrive: 0.9.0 read only the first piece of each answer from
+  Deezer and LRCLIB, so photos came out cut off and longer lyrics answers couldn't be read.
+- The sidebar says when the WiiM isn't reporting where the song is (lyrics need it).
+
 ## 0.9.0
 - WiiM Art pages: the add-on looks up a photo of the artist (Deezer's public catalogue) and the
   song's timed lyrics (LRCLIB), and tells the frame where the song is, so the album display can

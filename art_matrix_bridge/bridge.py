@@ -1577,6 +1577,7 @@ async function refresh(){
     const x=s.extras||{},bits=[];
     if(x.artist_photos)bits.push('Artist photo: '+(x.artist_photo_last||'none looked up yet'));
     if(x.lyrics)bits.push('Lyrics: '+(x.lyrics_last||'none looked up yet'));
+    if(x.lyrics&&s.now&&s.now.key!=='none'&&s.now.position_s==null)bits.push("The WiiM isn't reporting where the song is, so the frame can't show lyrics");
     $('meta').textContent=s.entity_problem||((n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`)
       +(bits.length?'. '+bits.join('. ')+'.':''));
     if(n.key!=='none')$('art').src='art/'+n.key+'.jpg';else $('art').removeAttribute('src');
