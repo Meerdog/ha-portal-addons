@@ -9,5 +9,5 @@ RUN apk add --no-cache sqlite-libs tzdata
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY alerts.py autoupdate.py bridge.py controls.py history.py home.py mbta.py photos.py schedule.py tune.py sky.py updates.py weather.py wxmap.py wxmap_base.png wxmap_base_coast.png /app/
+COPY alerts.py autoupdate.py bridge.py extras.py controls.py history.py home.py mbta.py photos.py schedule.py tune.py sky.py updates.py weather.py wxmap.py wxmap_base.png wxmap_base_coast.png /app/
 CMD ["python3", "-u", "/app/bridge.py"]

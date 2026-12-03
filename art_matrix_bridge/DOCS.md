@@ -45,6 +45,9 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 - `history`, `history_stop`: the weather and train log (on, Stony Brook by default).
   The database is `/share/art_matrix/history.db`.
 - `auto_update_*`: fetch new frame plugins from the home portal by itself.
+- `artist_photos`, `lyrics`: the WiiM Art artist and lyrics pages (frame release 16 or newer).
+  They send the artist's name to Deezer, and the song's title, artist, album and length to
+  LRCLIB. Switch either off to keep that at home.
 - `status_*`: the Status mode's label, temperature and battery thresholds, update tiles.
 - `alert_*`: how long alerts hold the screen, quiet brightness, urgent wakes the screen.
 

@@ -15,6 +15,8 @@ Endpoints
   GET  /frame?rev=N&wait=25   long-poll for the frame (image/jpeg + X-* headers)
   GET  /art/<key>.jpg         a cached cover
   GET  /now                   current state as JSON
+  GET  /artist/<key>.jpg      the playing artist's photo, 128x128 (see extras.py)
+  GET  /lyrics/<key>.txt      the playing song's synced lyrics, "ms|words" a line
   GET  /                      preview page: what the frame would show, scaled up
 
 Photos mode (see photos.py)
@@ -89,6 +91,7 @@ from alerts import Alerts
 from sky import Sky
 from autoupdate import AutoUpdate
 from history import History
+from extras import ArtistPhotos, Lyrics
 from schedule import Scheduler, ScheduleError
 from weather import _zone
 
@@ -185,6 +188,8 @@ def load_options():
         "alert_heads_up_seconds": 30,
         "alert_quiet_brightness_floor": 30,
         "alert_urgent_wakes_screen": True,
+        "artist_photos": True,
+        "lyrics": True,
     }
     try:
         with open(OPTIONS_PATH) as f:
@@ -348,7 +353,15 @@ class Bridge:
         self.rev = int(time.time()) % 500_000_000
         self.publishing = asyncio.Lock()
         self.state = {"state": "unknown", "key": "none", "title": "", "artist": "", "album": "",
-                      "changed": time.time()}
+                      "artist_key": "", "lyrics_key": "", "changed": time.time()}
+        # where the song is: (seconds, when that was true (epoch), playing), from
+        # Home Assistant's media_position; None when the WiiM doesn't say
+        self.position = None
+        self.duration = None
+        self.artist_photos = ArtistPhotos(session, self.cache, make_cover,
+                                          OPT.get("artist_photos", True) is not False)
+        self.lyrics = Lyrics(session, OPT.get("lyrics", True) is not False)
+        self.extras_task = None
         self.changed = asyncio.Condition()
         self.pending = None  # latest raw HA state waiting to settle
         self.settle_task = None
@@ -560,9 +573,19 @@ class Bridge:
         if self._hold_for_switch(st, key, new["state"]):
             return
         self.picture, self.last_state = picture, st
+        moved = self.note_position(attrs, new["state"])
         same = all(self.state.get(k) == new[k] for k in ("state", "key", "title"))
         if same:
+            if moved:
+                await self.nudge()   # a seek: the frame's lyrics need the new place
             return
+        # the artist's photo carries on through their next song; lyrics are per song
+        new["artist_key"] = self.state.get("artist_key", "") if new["artist"] == self.state.get("artist") else ""
+        new["lyrics_key"] = self.state.get("lyrics_key", "") if (
+            new["title"] == self.state.get("title") and new["artist"] == self.state.get("artist")) else ""
+        raw = (str(attrs.get("media_artist") or attrs.get("media_album_artist") or ""),
+               str(attrs.get("media_title") or ""), str(attrs.get("media_album_name") or ""),
+               self.duration)
 
         if key != "none" and self.cache.get(key) is None:
             t0 = time.monotonic()
@@ -582,6 +605,8 @@ class Bridge:
             self.state = new
             self.rev += 1
             self.changed.notify_all()
+        if new["title"] and (self.artist_photos.enabled or self.lyrics.enabled):
+            self.extras_task = spawn(self.find_extras(new["artist"], new["title"], *raw))
         took = (time.monotonic() - self.timings.get("ha_event", time.monotonic())) * 1000
         LOG.info("rev %d: %s | %s - %s (%.0f ms after HA event)",
                  self.rev, new["state"], new["artist"], new["title"], took)
@@ -598,6 +623,70 @@ class Bridge:
         loop = asyncio.get_running_loop()
         jpeg = await loop.run_in_executor(None, make_cover, raw)
         self.cache.put(key, jpeg)
+
+    def note_position(self, attrs, state):
+        """Keep where the song is. True when it jumped (a seek), not just ran on."""
+        try:
+            self.duration = float(attrs["media_duration"]) if attrs.get("media_duration") else None
+        except (TypeError, ValueError):
+            self.duration = None
+        pos, at = attrs.get("media_position"), attrs.get("media_position_updated_at")
+        old = self.position_now()
+        try:
+            from datetime import datetime
+            stamp = datetime.fromisoformat(str(at)).timestamp() if at else time.time()
+            self.position = (float(pos), stamp, state == "playing") if pos is not None else None
+        except (TypeError, ValueError):
+            self.position = None
+        new = self.position_now()
+        return old is not None and new is not None and abs(new - old) > 2.5
+
+    def position_now(self):
+        """Seconds into the song now, or None."""
+        if self.position is None:
+            return None
+        pos, stamp, playing = self.position
+        if playing:
+            pos += max(0.0, time.time() - stamp)
+        if self.duration:
+            pos = min(pos, self.duration)
+        return max(0.0, pos)
+
+    async def nudge(self):
+        async with self.changed:
+            self.rev += 1
+            self.changed.notify_all()
+
+    async def find_extras(self, artist, title, raw_artist, raw_title, raw_album, duration):
+        akey, lkey = await asyncio.gather(
+            self.artist_photos.lookup(raw_artist),
+            self.lyrics.lookup(raw_artist, raw_title, raw_album, duration))
+        async with self.changed:
+            s = self.state
+            if s.get("artist") != artist or s.get("title") != title:
+                return   # the song changed meanwhile
+            if (akey or "") == s.get("artist_key") and (lkey or "") == s.get("lyrics_key"):
+                return
+            self.state = {**s, "artist_key": akey or "", "lyrics_key": lkey or ""}
+            self.rev += 1
+            self.changed.notify_all()
+
+    async def handle_lyrics(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        data = self.lyrics.text(request.match_info["key"])
+        if data is None:
+            return web.Response(status=404)
+        return web.Response(body=data, content_type="text/plain", headers={"Cache-Control": "no-store"})
+
+    async def handle_artist(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        key = request.match_info["key"]
+        art = self.cache.get(key) if key.startswith("a") else None
+        if art is None:
+            return web.Response(status=404)
+        return web.Response(body=art, content_type=tune.content_type(art))
 
     async def post_state(self, entity, state, attributes):
         # a read-only sensor; Home Assistant keeps it until it restarts
@@ -651,12 +740,21 @@ class Bridge:
             "X-Title": s["title"] or "-",
             "X-Artist": s["artist"] or "-",
             "X-Album": s["album"] or "-",
+            # the extra pages (extras.py); a cover test has none
+            "X-Artist-Photo": s.get("artist_key") or "-",
+            "X-Lyrics": s.get("lyrics_key") or "-",
+            "X-Pos": self._ms(None if test is not None and test.index is not None else self.position_now()),
+            "X-Dur": self._ms(self.duration),
             "X-Plugin-Version": self.plugin.version or "none",
             **self.controls.header(),
             **self.home.header(),
             **self.alerts.header(),
             "Cache-Control": "no-store",
         }
+
+    @staticmethod
+    def _ms(seconds):
+        return "-" if seconds is None else str(int(seconds * 1000))
 
     async def handle_frame(self, request):
         if not self.authorised(request):
@@ -1129,7 +1227,7 @@ class Bridge:
                 # only when the folder has been read and has pictures, so an
                 # unreachable media folder doesn't throw away every photo made
                 photo_keys = set(self.photos.by_key) if self.photos.photos else None
-                keep = {self.state["key"]}
+                keep = {self.state["key"], self.state.get("artist_key") or ""}
                 removed = await asyncio.get_running_loop().run_in_executor(
                     None, self.cache.prune, photo_keys, keep)
                 if removed:
@@ -1150,7 +1248,9 @@ class Bridge:
             "frame_starts": [{"why": s["why"], "first": s["first"], "ago_s": round(time.time() - s["at"])}
                              for s in self.frame_starts[:5]],
             "frame_dips": self.frame_dips,
-            "now": {"rev": self.rev, **self.state},
+            "now": {"rev": self.rev, **self.state, "position_s": self.position_now(), "duration_s": self.duration},
+            "extras": {"artist_photos": self.artist_photos.enabled, "artist_photo_last": self.artist_photos.last,
+                       "lyrics": self.lyrics.enabled, "lyrics_last": self.lyrics.last},
             "photos": {"folder": OPT["photo_folder"], "count": len(listing),
                        "skipped": len(self.photos.failed), "keys": listing[:24]},
             "mbta": self.mbta.summary(),
@@ -1474,7 +1574,11 @@ async function refresh(){
       +(s.frame?'':' Waiting for the frame to check in.');$('ctl').className='muted';}
     else{$('ctl').textContent=s.ha;$('ctl').className=/refused|no Home Assistant token|isn't in/.test(s.ha)?'bad':'muted';}
     const n=s.now;
-    $('meta').textContent=s.entity_problem||(n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`);
+    const x=s.extras||{},bits=[];
+    if(x.artist_photos)bits.push('Artist photo: '+(x.artist_photo_last||'none looked up yet'));
+    if(x.lyrics)bits.push('Lyrics: '+(x.lyrics_last||'none looked up yet'));
+    $('meta').textContent=s.entity_problem||((n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`)
+      +(bits.length?'. '+bits.join('. ')+'.':''));
     if(n.key!=='none')$('art').src='art/'+n.key+'.jpg';else $('art').removeAttribute('src');
   }catch(e){}
 }
@@ -1668,6 +1772,8 @@ async def main():
     app.router.add_get("/frame", bridge.handle_frame)
     app.router.add_get("/art/{key}.jpg", bridge.handle_art)
     app.router.add_get("/now", bridge.handle_now)
+    app.router.add_get("/artist/{key}.jpg", bridge.handle_artist)
+    app.router.add_get("/lyrics/{key}.txt", bridge.handle_lyrics)
     app.router.add_get("/photos", bridge.handle_photo_list)
     app.router.add_get("/photo/{key}.jpg", bridge.handle_photo)
     app.router.add_get("/mbta", bridge.handle_mbta)

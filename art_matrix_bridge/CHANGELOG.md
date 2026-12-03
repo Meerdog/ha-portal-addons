@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+- WiiM Art pages: the add-on looks up a photo of the artist (Deezer's public catalogue) and the
+  song's timed lyrics (LRCLIB), and tells the frame where the song is, so the album display can
+  show an artist page and lyrics in time with the music. Goes with frame release 16 (WiiM Art 0.4.0).
+- What leaves the house: the artist's name to Deezer; the title, artist, album and length to
+  LRCLIB. New options `artist_photos` and `lyrics` (both on) switch each off.
+- A photo is used only when Deezer's artist has exactly the same name; only lyrics with timings
+  are kept. Both lookups are remembered, misses too.
+
 ## 0.8.1
 - Weather map: rain and snow on the radar get their own colours, light green through yellow to
   red, and a thin dark edge, so light rain is no longer the same blue as the coast and the sea.
