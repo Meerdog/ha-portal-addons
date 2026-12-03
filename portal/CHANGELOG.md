@@ -44,3 +44,11 @@
   is kept on Home Assistant until the repo changes that link again.
 - An ended link answers "This link has ended" (410).
 - New option `share_url` for showing full links.
+
+## 0.5.0
+- **Page data store**: a page can save small JSON documents on Home Assistant at
+  `/api/store/<slug>/<key>` (GET and PUT), so what you enter on a page survives reloads,
+  other devices and cleared browsers, and goes into Home Assistant backups. Each save keeps
+  the previous copy (60 per document), and a page can list and reopen earlier saves.
+  Stale saves from another open tab are refused instead of overwriting newer answers.
+  Only the portal listener answers; share links and the usage page do not.

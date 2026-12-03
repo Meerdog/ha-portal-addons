@@ -10,6 +10,7 @@ serves:
     /r/<id>/...           the unlisted link, works for hidden pages too
     /lib/<name>/<ver>/... engines and libraries shared by pages
     /api/pages            JSON list of pages (portal only, not readable by pages)
+    /api/store/<slug>/<key>  a page's saved data (GET / PUT), kept in /data/pagestore (store.py)
     /api/health           sync state
     /hook                 GitHub push webhook (optional; needs webhook_secret)
 
@@ -54,6 +55,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portalcore as pc  # noqa: E402
 import usage as usage_mod  # noqa: E402
 import links as links_mod  # noqa: E402
+import store as store_mod  # noqa: E402
 
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/geo+json', '.geojson')
@@ -106,6 +108,7 @@ def log(*a):
 os.makedirs(S['data_dir'], exist_ok=True)
 U = usage_mod.Usage(S['data_dir'], S, log)
 LINKS = links_mod.Links(S['data_dir'], pc)
+STORE = store_mod.PageStore(S['data_dir'], log)
 
 
 def shares_now():
@@ -412,6 +415,8 @@ class Handler(BaseHTTPRequestHandler):
                              'application/json', {'Cache-Control': 'no-store'})
         if path == '/api/problems':
             return self.send(200, json.dumps(STATE['problems'], indent=1), 'application/json')
+        if path.startswith('/api/store/'):
+            return self.store_get(path)
         m = re.match(r'^/(p|r)/([^/]+)(/.*)?$', path)
         if m:
             kind, key, rest = m.group(1), m.group(2), m.group(3)
@@ -475,6 +480,88 @@ class Handler(BaseHTTPRequestHandler):
             headers['Content-Security-Policy'] = pc.csp_for(page['sites'] if page else [], self.origin())
         headers.update(extra or {})
         self.send(200, data, ctype, headers)
+
+    # ---- page data store (portal listener only; the share and usage listeners refuse it)
+
+    def store_target(self, path):
+        """(slug, key, cors headers) for /api/store/<slug or page id>/<key>, or an error already sent."""
+        origin = self.headers.get('Origin')
+        if origin and origin != 'null' and origin != self.origin():
+            self.send(403, '{"error":"cross-site request refused"}', 'application/json')
+            return None
+        cors = {'Cache-Control': 'no-store', 'Vary': 'Origin'}
+        if origin:
+            cors.update({'Access-Control-Allow-Origin': origin,
+                         'Access-Control-Expose-Headers': 'ETag'})
+        m = re.match(r'^/api/store/([^/]+)/([^/]+)$', path)
+        if not m or not STORE.valid_key(m.group(2)):
+            self.send(404, '{"error":"no such store"}', 'application/json', cors)
+            return None
+        slug = m.group(1) if m.group(1) in STATE['pages'] else STATE['by_id'].get(m.group(1))
+        page = STATE['pages'].get(slug or '')
+        if not page:
+            self.send(404, '{"error":"no such page"}', 'application/json', cors)
+            return None
+        if not self.may_view(page):
+            self.send(403, '{"error":"not shared with you"}', 'application/json', cors)
+            return None
+        return slug, m.group(2), cors
+
+    def store_get(self, path):
+        t = self.store_target(path)
+        if not t:
+            return
+        slug, key, cors = t
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+        if 'versions' in q:
+            return self.send(200, json.dumps(STORE.versions(slug, key)), 'application/json', cors)
+        if 'rev' in q:
+            try:
+                doc = STORE.version(slug, key, int(q['rev'][0]))
+            except ValueError:
+                doc = None
+        else:
+            doc = STORE.get(slug, key)
+        if doc is None:
+            return self.send(404, '{"error":"nothing saved yet"}', 'application/json', cors)
+        cors['ETag'] = f'"{doc.get("rev", 0)}"'
+        self.send(200, json.dumps(doc, ensure_ascii=False), 'application/json; charset=utf-8', cors)
+
+    def do_OPTIONS(self):
+        path = urllib.parse.urlsplit(self.path).path
+        origin = self.headers.get('Origin')
+        if not path.startswith('/api/store/') or (origin and origin != 'null' and origin != self.origin()):
+            return self.send(403, b'', 'text/plain')
+        self.send(204, b'', 'text/plain', {'Access-Control-Allow-Origin': origin or '*',
+                                           'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
+                                           'Access-Control-Allow-Headers': 'Content-Type, If-Match',
+                                           'Access-Control-Max-Age': '600', 'Vary': 'Origin'})
+
+    def do_PUT(self):
+        try:
+            path = urllib.parse.urlsplit(self.path).path
+            if not path.startswith('/api/store/'):
+                return self.not_found()
+            t = self.store_target(path)
+            if not t:
+                return
+            slug, key, cors = t
+            n = int(self.headers.get('Content-Length') or 0)
+            if n > store_mod.MAX_DOC_BYTES:
+                return self.send(413, '{"error":"too big"}', 'application/json', cors)
+            body = self.rfile.read(n)
+            m = re.fullmatch(r'\s*(?:W/)?"?(\d+)"?\s*', self.headers.get('If-Match') or '')
+            code, payload = STORE.put(slug, key, body, int(m.group(1)) if m else None)
+            if code == 200:
+                cors['ETag'] = f'"{payload["rev"]}"'
+                log(f'store: saved {slug}/{key} rev {payload["rev"]} ({len(body)} bytes)')
+            self.send(code, json.dumps(payload), 'application/json', cors)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            import traceback
+            log('ERROR saving', self.path, '\n' + traceback.format_exc())
+            self.send(500, '{"error":"the portal hit an error; see the add-on log"}', 'application/json')
 
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path != '/hook':
@@ -547,6 +634,15 @@ class ShareHandler(Handler):
         self.not_found()
 
     def do_POST(self):
+        self.not_found()
+
+    def do_PUT(self):
+        self.not_found()
+
+    def do_OPTIONS(self):
+        self.not_found()
+
+    def store_get(self, path):
         self.not_found()
 
 
@@ -956,6 +1052,12 @@ class UsageHandler(Handler):
 
     def allowed(self):
         return self.client_address[0] in ('172.30.32.2', '127.0.0.1')   # HA's ingress proxy (and local tests)
+
+    def do_PUT(self):
+        self.not_found()
+
+    def do_OPTIONS(self):
+        self.not_found()
 
     def base(self):
         return (self.headers.get('X-Ingress-Path') or '').rstrip('/')

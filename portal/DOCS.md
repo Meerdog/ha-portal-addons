@@ -122,6 +122,20 @@ Home Assistant (in `/data/links.json`), because the add-on only reads the repo; 
 changes the same link in the repo, the repo version wins. Links made here live only in the
 add-on's data, so they survive updates and restarts but not uninstalling the add-on.
 
+## Saving from pages
+
+A page can keep what you enter on Home Assistant instead of in the browser. It saves a
+small JSON document with `PUT /api/store/<slug>/<key>` and reads it back with
+`GET /api/store/<slug>/<key>`. The documents live in `/data/pagestore/<slug>/`, so they
+survive add-on updates and are in Home Assistant backups. Every save keeps the copy before
+it (the last 60), and `?versions` lists them. A save sent with `If-Match` is refused (409)
+when another tab or device saved in between, so two devices can't silently overwrite each
+other. Up to 4 MB per document and 50 documents per page. Share links and the usage page
+can't read or write it.
+
+Whoever can open a page can also read and change what it saved, the same as opening the
+page itself.
+
 ## Safety
 
 Every page is served with a security policy that runs it in a sealed-off origin and only
