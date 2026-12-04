@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.2
+- Lyrics for the second and later songs: at a change of song the WiiM can still report the last
+  song's length (or artist) for a moment, and 0.9.1 then turned down every match and remembered
+  the song as having no lyrics. The length now only picks between versions of a song, a change of
+  artist starts a new lookup, a plain search is tried last, and "no timed lyrics" is asked again
+  after half an hour.
+- The sidebar lists the last few lyrics lookups and what came of each.
+
 ## 0.9.1
 - Artist photos and lyrics now arrive: 0.9.0 read only the first piece of each answer from
   Deezer and LRCLIB, so photos came out cut off and longer lyrics answers couldn't be read.

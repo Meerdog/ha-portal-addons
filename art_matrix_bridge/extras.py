@@ -41,6 +41,7 @@ MAX_JSON = 1_000_000
 MAX_IMAGE = 4_000_000
 REMEMBERED = 400           # lookups (hits and misses) kept in memory
 MISS_RETRY_S = 6 * 3600    # a failed lookup (network) is tried again after this
+NO_LYRICS_RETRY_S = 1800   # "no timed lyrics" is asked again after this
 MAX_LINES = 240
 LINE_CHARS = 120
 LRC_LINE = re.compile(r"^\s*((?:\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)(.*)$")
@@ -121,6 +122,8 @@ class _Memo:
             return None
         value, at, final = hit
         if value is None and not final and time.time() - at > MISS_RETRY_S:
+            return None
+        if value is None and final == "soon" and time.time() - at > NO_LYRICS_RETRY_S:
             return None
         self.items.move_to_end(key)
         return hit
@@ -226,6 +229,7 @@ class Lyrics:
         self.memo = _Memo()
         self.texts = OrderedDict()   # key -> bytes for the frame
         self.last = ""
+        self.recent = []             # the last few lookups, newest first, for the sidebar
 
     @staticmethod
     def key_for(artist, title, album):
@@ -234,6 +238,10 @@ class Lyrics:
 
     def text(self, key):
         return self.texts.get(key)
+
+    def _note(self, text):
+        self.last = text
+        self.recent = [time.strftime("%H:%M ") + text] + self.recent[:4]
 
     async def lookup(self, artist, title, album, duration):
         """The lyrics' key (see text()), or None. Never raises."""
@@ -247,45 +255,69 @@ class Lyrics:
             lines = await self._find(artist, title, album, duration)
         except Exception as e:  # noqa: BLE001
             LOG.info("lyrics for %r: %s", title, e)
-            self.last = f"{fold(title)}: lookup failed ({e})"
+            self._note(f"{fold(title)}: lookup failed ({e})")
             self.memo.put(key, None, final=False)
             return None
         if not lines:
-            self.last = f"{fold(title)}: no synced lyrics"
-            self.memo.put(key, None)
+            self._note(f"{fold(title)}: no timed lyrics on LRCLIB")
+            self.memo.put(key, None, final="soon")
             return None
         self.texts[key] = lyrics_text(lines)
         while len(self.texts) > 60:
             self.texts.popitem(last=False)
         self.memo.put(key, key)
-        self.last = f"{fold(title)}: {len(lines)} lines"
+        self._note(f"{fold(title)}: {len(lines)} lines")
         LOG.info("lyrics for %r ready (%d lines)", title, len(lines))
         return key
 
     async def _find(self, artist, title, album, duration):
+        """The song's timed lines, or None. The length Home Assistant gives is
+        only a hint: at a change of song the WiiM can still be reporting the
+        last song's length for a moment, so a length that doesn't match never
+        rules lyrics out; it only picks between versions of the same song."""
         tries = [(artist, title), (main_artist(artist), plain_title(title))]
+        seen = set()
         for who, what in tries:
-            params = {"artist_name": who, "track_name": what}
-            if album:
-                params["album_name"] = album
-            if duration:
-                params["duration"] = str(int(round(duration)))
-                item = await _json(self.session, f"{LRCLIB}/get", params)
-                lines = self._lines(item)
+            if (who, what) in seen:
+                continue
+            seen.add((who, what))
+            if duration and album:
+                params = {"artist_name": who, "track_name": what, "album_name": album,
+                          "duration": str(int(round(duration)))}
+                lines = self._lines(await _json(self.session, f"{LRCLIB}/get", params))
                 if lines:
                     return lines
-            params.pop("album_name", None)
-            params.pop("duration", None)
-            found = await _json(self.session, f"{LRCLIB}/search", params) or []
-            for item in found if isinstance(found, list) else []:
-                if not same_name(item.get("artistName", ""), who):
-                    continue
-                if duration and item.get("duration") and abs(float(item["duration"]) - duration) > 3:
-                    continue
-                lines = self._lines(item)
-                if lines:
-                    return lines
-        return None
+            found = await _json(self.session, f"{LRCLIB}/search", {"artist_name": who, "track_name": what})
+            lines = self._best(found, who, None, duration)
+            if lines:
+                return lines
+        # one more way in: a plain search, kept only for a close title by the same artist
+        who, what = main_artist(artist), plain_title(title)
+        found = await _json(self.session, f"{LRCLIB}/search", {"q": f"{who} {what}"})
+        return self._best(found, who, what, duration)
+
+    @classmethod
+    def _best(cls, found, who, what, duration):
+        """Of LRCLIB's answers, the timed lyrics by this artist (and, given
+        `what`, with this title) whose length is closest to the song's."""
+        picks = []
+        for n, item in enumerate(found if isinstance(found, list) else []):
+            if not isinstance(item, dict) or not same_name(item.get("artistName", ""), who):
+                continue
+            if what is not None and not same_name(plain_title(item.get("trackName", "")), what):
+                continue
+            lines = cls._lines(item)
+            if not lines:
+                continue
+            try:
+                off = abs(float(item.get("duration") or 0) - duration) if duration else 0
+            except (TypeError, ValueError):
+                off = 0
+            picks.append((off, n, lines))
+        if not picks:
+            return None
+        picks.sort(key=lambda p: (p[0], p[1]))
+        return picks[0][2]
 
     @staticmethod
     def _lines(item):

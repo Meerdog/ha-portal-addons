@@ -574,7 +574,9 @@ class Bridge:
             return
         self.picture, self.last_state = picture, st
         moved = self.note_position(attrs, new["state"])
-        same = all(self.state.get(k) == new[k] for k in ("state", "key", "title"))
+        # the artist counts too: at a change of song the WiiM can name the new
+        # title a moment before the new artist, and the lyrics are looked up by both
+        same = all(self.state.get(k) == new[k] for k in ("state", "key", "title", "artist"))
         if same:
             if moved:
                 await self.nudge()   # a seek: the frame's lyrics need the new place
@@ -1250,7 +1252,8 @@ class Bridge:
             "frame_dips": self.frame_dips,
             "now": {"rev": self.rev, **self.state, "position_s": self.position_now(), "duration_s": self.duration},
             "extras": {"artist_photos": self.artist_photos.enabled, "artist_photo_last": self.artist_photos.last,
-                       "lyrics": self.lyrics.enabled, "lyrics_last": self.lyrics.last},
+                       "lyrics": self.lyrics.enabled, "lyrics_last": self.lyrics.last,
+                       "lyrics_recent": self.lyrics.recent},
             "photos": {"folder": OPT["photo_folder"], "count": len(listing),
                        "skipped": len(self.photos.failed), "keys": listing[:24]},
             "mbta": self.mbta.summary(),
@@ -1578,6 +1581,7 @@ async function refresh(){
     if(x.artist_photos)bits.push('Artist photo: '+(x.artist_photo_last||'none looked up yet'));
     if(x.lyrics)bits.push('Lyrics: '+(x.lyrics_last||'none looked up yet'));
     if(x.lyrics&&s.now&&s.now.key!=='none'&&s.now.position_s==null)bits.push("The WiiM isn't reporting where the song is, so the frame can't show lyrics");
+    if((x.lyrics_recent||[]).length>1)bits.push('Last lyrics lookups: '+x.lyrics_recent.join('; '));
     $('meta').textContent=s.entity_problem||((n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`)
       +(bits.length?'. '+bits.join('. ')+'.':''));
     if(n.key!=='none')$('art').src='art/'+n.key+'.jpg';else $('art').removeAttribute('src');
