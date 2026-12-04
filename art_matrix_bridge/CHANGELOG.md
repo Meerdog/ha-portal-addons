@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.3
+- Lyrics start at the top of the next song: when one song ran straight into the next, the WiiM
+  could carry on counting from the last song's place, so the frame's lyrics began part-way
+  through (often at a chorus). The new song is counted from its start until the WiiM's own
+  figure catches up.
+
 ## 0.9.2
 - Lyrics for the second and later songs: at a change of song the WiiM can still report the last
   song's length (or artist) for a moment, and 0.9.1 then turned down every match and remembered

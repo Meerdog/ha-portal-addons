@@ -358,6 +358,9 @@ class Bridge:
         # Home Assistant's media_position; None when the WiiM doesn't say
         self.position = None
         self.duration = None
+        # seconds to take off Home Assistant's position: at a change of song the
+        # WiiM can carry on counting from the last song's place (see new_song_position)
+        self.pos_offset = None
         self.artist_photos = ArtistPhotos(session, self.cache, make_cover,
                                           OPT.get("artist_photos", True) is not False)
         self.lyrics = Lyrics(session, OPT.get("lyrics", True) is not False)
@@ -573,6 +576,7 @@ class Bridge:
         if self._hold_for_switch(st, key, new["state"]):
             return
         self.picture, self.last_state = picture, st
+        was_playing = self.state.get("state") == "playing"
         moved = self.note_position(attrs, new["state"])
         # the artist counts too: at a change of song the WiiM can name the new
         # title a moment before the new artist, and the lyrics are looked up by both
@@ -585,6 +589,8 @@ class Bridge:
         new["artist_key"] = self.state.get("artist_key", "") if new["artist"] == self.state.get("artist") else ""
         new["lyrics_key"] = self.state.get("lyrics_key", "") if (
             new["title"] == self.state.get("title") and new["artist"] == self.state.get("artist")) else ""
+        if new["title"] != self.state.get("title") or new["artist"] != self.state.get("artist"):
+            self.new_song_position(was_playing and new["state"] == "playing")
         raw = (str(attrs.get("media_artist") or attrs.get("media_album_artist") or ""),
                str(attrs.get("media_title") or ""), str(attrs.get("media_album_name") or ""),
                self.duration)
@@ -626,6 +632,17 @@ class Bridge:
         jpeg = await loop.run_in_executor(None, make_cover, raw)
         self.cache.put(key, jpeg)
 
+    def new_song_position(self, ran_on):
+        """A new song. When one song ran straight into the next and the WiiM
+        still says we're well into it, that place is the last song's count
+        carrying on: count this song from now instead, until the WiiM's own
+        figure stops agreeing with that (it caught up, or a seek)."""
+        self.pos_offset = None
+        pos = self.position_now()
+        if ran_on and pos is not None and pos > 8:
+            self.pos_offset = pos
+            LOG.info("new song but the WiiM says %.0f s in: counting from 0", pos)
+
     def note_position(self, attrs, state):
         """Keep where the song is. True when it jumped (a seek), not just ran on."""
         try:
@@ -640,16 +657,31 @@ class Bridge:
             self.position = (float(pos), stamp, state == "playing") if pos is not None else None
         except (TypeError, ValueError):
             self.position = None
+        if self.pos_offset is not None:
+            raw = self._raw_position()
+            if raw is None or old is None:
+                self.pos_offset = None
+            elif abs(raw - self.pos_offset - old) > 2.5:
+                # no longer the last song's count carrying on: the WiiM caught up
+                # with this song (its figure now agrees with ours) or someone seeked
+                self.pos_offset = None
         new = self.position_now()
         return old is not None and new is not None and abs(new - old) > 2.5
 
-    def position_now(self):
-        """Seconds into the song now, or None."""
+    def _raw_position(self):
+        """Home Assistant's own figure, run on to now, with no offset."""
         if self.position is None:
             return None
         pos, stamp, playing = self.position
-        if playing:
-            pos += max(0.0, time.time() - stamp)
+        return pos + max(0.0, time.time() - stamp) if playing else pos
+
+    def position_now(self):
+        """Seconds into the song now, or None."""
+        pos = self._raw_position()
+        if pos is None:
+            return None
+        if self.pos_offset is not None:
+            pos -= self.pos_offset
         if self.duration:
             pos = min(pos, self.duration)
         return max(0.0, pos)
