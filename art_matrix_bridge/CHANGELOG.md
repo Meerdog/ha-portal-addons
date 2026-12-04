@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.6
+- Lyrics stay with the song from one song to the next: 5 and 12 seconds into each song the
+  add-on asks Home Assistant to look at the WiiM again, once the song is clearly playing, and
+  takes that clean figure. A figure that is only the last song's count (still running, stuck, or
+  turning up again during a fade between songs) is never taken for the new song's place, so the
+  lyrics no longer jump to a chorus. Seeks still count.
+
 ## 0.9.5
 - Lyrics on time from the first line of each song: when one song ran into the next, 0.9.3 and
   0.9.4 counted the new song from the moment Home Assistant heard of it, a few seconds after it

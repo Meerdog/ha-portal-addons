@@ -361,6 +361,11 @@ class Bridge:
         # seconds to take off Home Assistant's position: at a change of song the
         # WiiM can carry on counting from the last song's place (see new_song_position)
         self.pos_offset = None
+        # the last song's count, run on from the change of song: (seconds, when),
+        # so a figure from the WiiM that is only that count carrying on (during a
+        # fade, say) is never taken for this song's place
+        self.old_clock = None
+        self.recheck_task = None
         self.artist_photos = ArtistPhotos(session, self.cache, make_cover,
                                           OPT.get("artist_photos", True) is not False)
         self.lyrics = Lyrics(session, OPT.get("lyrics", True) is not False)
@@ -592,6 +597,10 @@ class Bridge:
             new["title"] == self.state.get("title") and new["artist"] == self.state.get("artist")) else ""
         if new["title"] != self.state.get("title") or new["artist"] != self.state.get("artist"):
             self.new_song_position(was_playing and new["state"] == "playing", old_raw, old_dur)
+            if new["state"] == "playing" and new["title"]:
+                if self.recheck_task is not None and not self.recheck_task.done():
+                    self.recheck_task.cancel()
+                self.recheck_task = spawn(self.recheck())
         raw = (str(attrs.get("media_artist") or attrs.get("media_album_artist") or ""),
                str(attrs.get("media_title") or ""), str(attrs.get("media_album_name") or ""),
                self.duration)
@@ -647,6 +656,7 @@ class Bridge:
         that much late. When the last song had run to its end, the new one began
         when it did, so it is counted from there instead."""
         self.pos_offset = None
+        self.old_clock = (old_raw, time.time(), old_dur) if ran_on and old_raw is not None else None
         pos = self._raw_position()
         if (ran_on and pos is not None and old_raw is not None and pos > 8
                 and abs(pos - old_raw) < 4):
@@ -672,16 +682,45 @@ class Bridge:
             self.position = (float(pos), stamp, state == "playing") if pos is not None else None
         except (TypeError, ValueError):
             self.position = None
-        if self.pos_offset is not None:
-            raw = self._raw_position()
-            if raw is None or old is None:
-                self.pos_offset = None
-            elif abs(raw - self.pos_offset - old) > 2.5:
-                # no longer the last song's count carrying on: the WiiM caught up
-                # with this song (its figure now agrees with ours) or someone seeked
-                self.pos_offset = None
+        if state != "playing":
+            self.old_clock = None    # after a pause the WiiM's figure is its own
+        raw = self._raw_position()
+        if raw is None or old is None:
+            self.pos_offset = None
+        elif self._old_count(raw):
+            # still (or again) the last song's count carrying on, perhaps stalled or
+            # jumped during the fade: keep counting this song where we had it
+            self.pos_offset = raw - old
+        else:
+            # a figure of this song's own (the WiiM caught up, or a seek): trust it
+            self.pos_offset = None
         new = self.position_now()
         return old is not None and new is not None and abs(new - old) > 2.5
+
+    def _old_count(self, raw):
+        """True when raw is only the last song's count: run on to now, or stuck
+        where it was at the change of song or at the last song's end."""
+        if self.old_clock is None:
+            return False
+        was, at, dur = self.old_clock
+        return (abs(raw - (was + time.time() - at)) < 6 or abs(raw - was) < 6
+                or (dur is not None and abs(raw - dur) < 4))
+
+    async def recheck(self):
+        """Ask Home Assistant to look at the WiiM again 5 and 12 seconds into a
+        song, once it is clearly playing (past any fade), for a clean figure."""
+        try:
+            for wait in (5, 7):
+                await asyncio.sleep(wait)
+                async with self.session.post(
+                        f"{SUPERVISOR}/api/services/homeassistant/update_entity",
+                        headers={"Authorization": f"Bearer {TOKEN}"},
+                        json={"entity_id": OPT["media_player"]}) as resp:
+                    if resp.status >= 300:
+                        LOG.info("couldn't ask for a fresh song position: HTTP %d", resp.status)
+                        return
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            LOG.info("couldn't ask for a fresh song position: %s", e)
 
     def _raw_position(self):
         """Home Assistant's own figure, run on to now, with no offset."""
