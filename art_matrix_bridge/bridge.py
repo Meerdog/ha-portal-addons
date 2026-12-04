@@ -577,6 +577,7 @@ class Bridge:
             return
         self.picture, self.last_state = picture, st
         was_playing = self.state.get("state") == "playing"
+        old_raw = self._raw_position()
         moved = self.note_position(attrs, new["state"])
         # the artist counts too: at a change of song the WiiM can name the new
         # title a moment before the new artist, and the lyrics are looked up by both
@@ -590,7 +591,7 @@ class Bridge:
         new["lyrics_key"] = self.state.get("lyrics_key", "") if (
             new["title"] == self.state.get("title") and new["artist"] == self.state.get("artist")) else ""
         if new["title"] != self.state.get("title") or new["artist"] != self.state.get("artist"):
-            self.new_song_position(was_playing and new["state"] == "playing")
+            self.new_song_position(was_playing and new["state"] == "playing", old_raw)
         raw = (str(attrs.get("media_artist") or attrs.get("media_album_artist") or ""),
                str(attrs.get("media_title") or ""), str(attrs.get("media_album_name") or ""),
                self.duration)
@@ -632,16 +633,20 @@ class Bridge:
         jpeg = await loop.run_in_executor(None, make_cover, raw)
         self.cache.put(key, jpeg)
 
-    def new_song_position(self, ran_on):
-        """A new song. When one song ran straight into the next and the WiiM
-        still says we're well into it, that place is the last song's count
-        carrying on: count this song from now instead, until the WiiM's own
-        figure stops agreeing with that (it caught up, or a seek)."""
+    def new_song_position(self, ran_on, old_raw=None):
+        """A new song. When one song ran straight into the next and the WiiM's
+        figure simply carries on from where the last song had got to, that is
+        the last song's count, not this one's: count this song from now
+        instead, until the WiiM's own figure stops agreeing with that (it
+        caught up, or a seek). A figure that doesn't follow on from the last
+        song (the WiiM told Home Assistant late, say) is this song's own and
+        is trusted as it is."""
         self.pos_offset = None
-        pos = self.position_now()
-        if ran_on and pos is not None and pos > 8:
+        pos = self._raw_position()
+        if (ran_on and pos is not None and old_raw is not None and pos > 8
+                and abs(pos - old_raw) < 4):
             self.pos_offset = pos
-            LOG.info("new song but the WiiM says %.0f s in: counting from 0", pos)
+            LOG.info("new song but the WiiM carries on the last song's %.0f s: counting from 0", pos)
 
     def note_position(self, attrs, state):
         """Keep where the song is. True when it jumped (a seek), not just ran on."""

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.4
+- Lyrics no longer run late: 0.9.3 could take a new song's own position (when the WiiM told Home
+  Assistant about the song a few seconds late) for the last song's count carrying on, and count
+  the song from 0, so the lyrics lagged for the whole song. Now only a figure that follows on
+  from the last song is set aside.
+
 ## 0.9.3
 - Lyrics start at the top of the next song: when one song ran straight into the next, the WiiM
   could carry on counting from the last song's place, so the frame's lyrics began part-way
