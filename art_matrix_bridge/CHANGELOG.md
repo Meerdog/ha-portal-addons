@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5
+- Lyrics on time from the first line of each song: when one song ran into the next, 0.9.3 and
+  0.9.4 counted the new song from the moment Home Assistant heard of it, a few seconds after it
+  really began, so the lyrics ran that much late all song. The song is now counted from when the
+  last one ended.
+
 ## 0.9.4
 - Lyrics no longer run late: 0.9.3 could take a new song's own position (when the WiiM told Home
   Assistant about the song a few seconds late) for the last song's count carrying on, and count
