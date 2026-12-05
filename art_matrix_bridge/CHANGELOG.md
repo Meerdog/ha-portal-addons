@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.8
+- Lyrics stay with the song all the way through. A single odd position from the WiiM in the
+  middle of a song (the bar jumping back to the start, say) is no longer taken as a seek: the
+  add-on keeps its own count, asks Home Assistant to look at the WiiM again, and only follows a
+  jump the WiiM gives twice. Seeks still count, a second or so later.
+- The right lyrics for the song: at a change of song the WiiM can still give the last song's
+  length, which could pick the lyrics of another version (a radio edit or a live take), so they
+  ran ahead or behind and seemed to start at a chorus. The new song is now looked up with no
+  length, and 12 seconds in, once the length is the song's own, the version is checked again and
+  a closer one replaces it.
+- The last song's carried-on count is only watched for in the first 30 seconds of a song.
+- The song's tempo (from Deezer, when it has one) goes to the frame for its song bar to pulse.
+- The Art Matrix page's History section has a "Song positions" download: the last few hundred
+  positions Home Assistant gave and what the frame was sent, to see where lyrics went off.
+- The frame no longer sits on the last lines of a song's lyrics when Home Assistant misses the
+  change to the next song: once a playing song has run 4 seconds past its length with no word of
+  the next one, the add-on asks Home Assistant to look at the WiiM again (up to 5 times, 6 seconds
+  apart), and says so in its log.
+
 ## 0.9.6
 - Lyrics stay with the song from one song to the next: 5 and 12 seconds into each song the
   add-on asks Home Assistant to look at the WiiM again, once the song is clearly playing, and

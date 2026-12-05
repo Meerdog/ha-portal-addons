@@ -67,6 +67,7 @@ It never sends the WiiM a command.
 """
 
 import asyncio
+import collections
 import hashlib
 import json
 import logging
@@ -91,7 +92,7 @@ from alerts import Alerts
 from sky import Sky
 from autoupdate import AutoUpdate
 from history import History
-from extras import ArtistPhotos, Lyrics
+from extras import ArtistPhotos, Lyrics, Tempo
 from schedule import Scheduler, ScheduleError
 from weather import _zone
 
@@ -353,7 +354,7 @@ class Bridge:
         self.rev = int(time.time()) % 500_000_000
         self.publishing = asyncio.Lock()
         self.state = {"state": "unknown", "key": "none", "title": "", "artist": "", "album": "",
-                      "artist_key": "", "lyrics_key": "", "changed": time.time()}
+                      "artist_key": "", "lyrics_key": "", "bpm": 0, "changed": time.time()}
         # where the song is: (seconds, when that was true (epoch), playing), from
         # Home Assistant's media_position; None when the WiiM doesn't say
         self.position = None
@@ -366,10 +367,17 @@ class Bridge:
         # fade, say) is never taken for this song's place
         self.old_clock = None
         self.recheck_task = None
+        # a jump in the WiiM's figure that hasn't been confirmed yet: (seconds, when)
+        self.jump_pending = None
+        # the last few hundred song positions, for the sidebar's "Song position log"
+        self.pos_log = collections.deque(maxlen=400)
+        self.song_since = time.time()
         self.artist_photos = ArtistPhotos(session, self.cache, make_cover,
                                           OPT.get("artist_photos", True) is not False)
         self.lyrics = Lyrics(session, OPT.get("lyrics", True) is not False)
+        self.tempo = Tempo(session, self.lyrics.enabled)
         self.extras_task = None
+        self.extras_args = None      # the last song's lookup, for a second look once its length settles
         self.changed = asyncio.Condition()
         self.pending = None  # latest raw HA state waiting to settle
         self.settle_task = None
@@ -590,20 +598,30 @@ class Bridge:
         if same:
             if moved:
                 await self.nudge()   # a seek: the frame's lyrics need the new place
+            if self.duration and old_dur and abs(self.duration - old_dur) > 2:
+                self.second_look("the song's length changed")
             return
         # the artist's photo carries on through their next song; lyrics are per song
         new["artist_key"] = self.state.get("artist_key", "") if new["artist"] == self.state.get("artist") else ""
-        new["lyrics_key"] = self.state.get("lyrics_key", "") if (
-            new["title"] == self.state.get("title") and new["artist"] == self.state.get("artist")) else ""
-        if new["title"] != self.state.get("title") or new["artist"] != self.state.get("artist"):
-            self.new_song_position(was_playing and new["state"] == "playing", old_raw, old_dur)
+        same_song = new["title"] == self.state.get("title") and new["artist"] == self.state.get("artist")
+        new["lyrics_key"] = self.state.get("lyrics_key", "") if same_song else ""
+        new["bpm"] = self.state.get("bpm", 0) if same_song else 0
+        hint = self.duration
+        if not same_song:
+            ran_on = was_playing and new["state"] == "playing"
+            self.new_song_position(ran_on, old_raw, old_dur)
+            if ran_on and hint and old_dur and abs(hint - old_dur) < 1:
+                # still the last song's length, most likely (the WiiM tells the
+                # new one a little later): no hint, or the lyrics could be
+                # picked for the wrong version of the song
+                hint = None
             if new["state"] == "playing" and new["title"]:
                 if self.recheck_task is not None and not self.recheck_task.done():
                     self.recheck_task.cancel()
                 self.recheck_task = spawn(self.recheck())
         raw = (str(attrs.get("media_artist") or attrs.get("media_album_artist") or ""),
                str(attrs.get("media_title") or ""), str(attrs.get("media_album_name") or ""),
-               self.duration)
+               hint)
 
         if key != "none" and self.cache.get(key) is None:
             t0 = time.monotonic()
@@ -624,6 +642,7 @@ class Bridge:
             self.rev += 1
             self.changed.notify_all()
         if new["title"] and (self.artist_photos.enabled or self.lyrics.enabled):
+            self.extras_args = (new["artist"], new["title"], *raw[:3])
             self.extras_task = spawn(self.find_extras(new["artist"], new["title"], *raw))
         took = (time.monotonic() - self.timings.get("ha_event", time.monotonic())) * 1000
         LOG.info("rev %d: %s | %s - %s (%.0f ms after HA event)",
@@ -655,7 +674,8 @@ class Bridge:
         a few seconds after the song began, so "from now" would leave the lyrics
         that much late. When the last song had run to its end, the new one began
         when it did, so it is counted from there instead."""
-        self.pos_offset = None
+        self.pos_offset, self.jump_pending = None, None
+        self.song_since = time.time()
         self.old_clock = (old_raw, time.time(), old_dur) if ran_on and old_raw is not None else None
         pos = self._raw_position()
         if (ran_on and pos is not None and old_raw is not None and pos > 8
@@ -676,26 +696,58 @@ class Bridge:
             self.duration = None
         pos, at = attrs.get("media_position"), attrs.get("media_position_updated_at")
         old = self.position_now()
+        was_playing = self.position is not None and self.position[2]
         try:
             from datetime import datetime
             stamp = datetime.fromisoformat(str(at)).timestamp() if at else time.time()
             self.position = (float(pos), stamp, state == "playing") if pos is not None else None
         except (TypeError, ValueError):
             self.position = None
-        if state != "playing":
-            self.old_clock = None    # after a pause the WiiM's figure is its own
+        if state != "playing" or time.time() - self.song_since > 30:
+            # after a pause, or 30 s into a song, the WiiM's figure is this song's own
+            self.old_clock = None
         raw = self._raw_position()
+        note = ""
         if raw is None or old is None:
-            self.pos_offset = None
+            self.pos_offset, self.jump_pending = None, None
         elif self._old_count(raw):
             # still (or again) the last song's count carrying on, perhaps stalled or
             # jumped during the fade: keep counting this song where we had it
             self.pos_offset = raw - old
-        else:
-            # a figure of this song's own (the WiiM caught up, or a seek): trust it
+            note = "last song's count, ignored"
+        elif abs(raw - old) <= 2.5 or not (was_playing and state == "playing"):
+            # this song's own figure, close to ours (or after a pause or a stop): trust it
+            self.pos_offset, self.jump_pending = None, None
+        elif self.pos_offset is not None and self.jump_pending is None:
+            # we were counting past the last song's figure at a change of song,
+            # and the WiiM now gives this song's own: it caught up, trust it
             self.pos_offset = None
+            note = "the WiiM caught up with the new song"
+        elif self._confirms_jump(raw):
+            # the WiiM said the same jump twice: a real seek
+            self.pos_offset, self.jump_pending = None, None
+            note = "jump confirmed"
+        else:
+            # one figure that jumps while the song plays on: a hiccup, or a seek?
+            # Keep counting where we were and ask the WiiM again; a second figure
+            # that agrees with the jump makes it real
+            self.jump_pending = (raw, time.time())
+            self.pos_offset = raw - old
+            note = f"jump to {raw:.1f} s held until the WiiM says it again"
+            spawn(self.refresh_wiim("check a jump"))
         new = self.position_now()
+        self.pos_log.append((time.time(), self.state.get("title") or "", state,
+                             self.position[0] if self.position else None, raw, new, self.duration, note))
         return old is not None and new is not None and abs(new - old) > 2.5
+
+    def _confirms_jump(self, raw):
+        if self.jump_pending is None:
+            return False
+        was, at = self.jump_pending
+        if time.time() - at > 60:
+            self.jump_pending = None
+            return False
+        return abs(raw - (was + time.time() - at)) < 2.5
 
     def _old_count(self, raw):
         """True when raw is only the last song's count: run on to now, or stuck
@@ -706,21 +758,70 @@ class Bridge:
         return (abs(raw - (was + time.time() - at)) < 6 or abs(raw - was) < 6
                 or (dur is not None and abs(raw - dur) < 4))
 
+    async def refresh_wiim(self, why):
+        """Ask Home Assistant to look at the WiiM now. True if it took the ask."""
+        try:
+            async with self.session.post(
+                    f"{SUPERVISOR}/api/services/homeassistant/update_entity",
+                    headers={"Authorization": f"Bearer {TOKEN}"},
+                    json={"entity_id": OPT["media_player"]},
+                    timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                if resp.status < 300:
+                    return True
+                LOG.info("couldn't ask Home Assistant to look at the WiiM (%s): HTTP %d", why, resp.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            LOG.info("couldn't ask Home Assistant to look at the WiiM (%s): %s", why, e)
+        return False
+
     async def recheck(self):
         """Ask Home Assistant to look at the WiiM again 5 and 12 seconds into a
         song, once it is clearly playing (past any fade), for a clean figure."""
-        try:
-            for wait in (5, 7):
-                await asyncio.sleep(wait)
-                async with self.session.post(
-                        f"{SUPERVISOR}/api/services/homeassistant/update_entity",
-                        headers={"Authorization": f"Bearer {TOKEN}"},
-                        json={"entity_id": OPT["media_player"]}) as resp:
-                    if resp.status >= 300:
-                        LOG.info("couldn't ask for a fresh song position: HTTP %d", resp.status)
-                        return
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            LOG.info("couldn't ask for a fresh song position: %s", e)
+        for wait in (5, 7):
+            await asyncio.sleep(wait)
+            if not await self.refresh_wiim("a song's position"):
+                return
+        await asyncio.sleep(3)
+        self.second_look("12 s in")
+
+    def second_look(self, why):
+        """Look again at which version of the lyrics fits, now that the song's
+        length is its own."""
+        args = self.extras_args
+        if (args is None or not self.duration or self.state.get("state") != "playing"
+                or (args[0], args[1]) != (self.state.get("artist"), self.state.get("title"))):
+            return
+        LOG.debug("lyrics second look (%s)", why)
+        spawn(self.find_extras(*args, self.duration, settled=True))
+
+    def past_end(self):
+        """Seconds the playing song has run past its own length (0 if not)."""
+        if self.state.get("state") != "playing" or not self.duration:
+            return 0.0
+        raw = self._raw_position()
+        if raw is None:
+            return 0.0
+        return max(0.0, raw - (self.pos_offset or 0.0) - self.duration)
+
+    async def watch_song_end(self):
+        """A song that runs out with no word of the next one means Home Assistant
+        missed the change (the frame would sit on the last lines of the lyrics):
+        ask it to look at the WiiM again, 4 s past the end and then every 6 s,
+        up to 5 times a song."""
+        asked, song = 0, None
+        while True:
+            await asyncio.sleep(2)
+            try:
+                now_song = (self.state.get("title"), self.state.get("artist"))
+                if now_song != song:
+                    asked, song = 0, now_song
+                over = self.past_end()
+                if over >= 4 + 6 * asked and asked < 5:
+                    asked += 1
+                    LOG.info("%s - %s ran out %.0f s ago with no next song: asking Home Assistant "
+                             "to look at the WiiM again (%d of 5)", song[1], song[0], over, asked)
+                    await self.refresh_wiim("a song ran out")
+            except Exception as e:  # noqa: BLE001
+                LOG.warning("song end watch: %s", e)
 
     def _raw_position(self):
         """Home Assistant's own figure, run on to now, with no offset."""
@@ -745,17 +846,19 @@ class Bridge:
             self.rev += 1
             self.changed.notify_all()
 
-    async def find_extras(self, artist, title, raw_artist, raw_title, raw_album, duration):
-        akey, lkey = await asyncio.gather(
+    async def find_extras(self, artist, title, raw_artist, raw_title, raw_album, duration, settled=False):
+        akey, lkey, bpm = await asyncio.gather(
             self.artist_photos.lookup(raw_artist),
-            self.lyrics.lookup(raw_artist, raw_title, raw_album, duration))
+            self.lyrics.lookup(raw_artist, raw_title, raw_album, duration, settled),
+            self.tempo.lookup(raw_artist, raw_title))
         async with self.changed:
             s = self.state
             if s.get("artist") != artist or s.get("title") != title:
                 return   # the song changed meanwhile
-            if (akey or "") == s.get("artist_key") and (lkey or "") == s.get("lyrics_key"):
+            if ((akey or "") == s.get("artist_key") and (lkey or "") == s.get("lyrics_key")
+                    and (bpm or 0) == s.get("bpm", 0)):
                 return
-            self.state = {**s, "artist_key": akey or "", "lyrics_key": lkey or ""}
+            self.state = {**s, "artist_key": akey or "", "lyrics_key": lkey or "", "bpm": bpm or 0}
             self.rev += 1
             self.changed.notify_all()
 
@@ -831,6 +934,7 @@ class Bridge:
             # the extra pages (extras.py); a cover test has none
             "X-Artist-Photo": s.get("artist_key") or "-",
             "X-Lyrics": s.get("lyrics_key") or "-",
+            "X-Bpm": str(s.get("bpm") or 0),
             "X-Pos": self._ms(None if test is not None and test.index is not None else self.position_now()),
             "X-Dur": self._ms(self.duration),
             "X-Plugin-Version": self.plugin.version or "none",
@@ -1177,6 +1281,20 @@ class Bridge:
 
     async def handle_history(self, _request):
         return web.json_response(await self.history.summary(), headers={"Cache-Control": "no-store"})
+
+    async def handle_position_log(self, request):
+        """The last few hundred song positions: what Home Assistant said and what
+        the frame was sent, to see where lyrics went off."""
+        rows = ["time,song,state,ha_position_s,ha_now_s,sent_s,length_s,note"]
+        for at, song, state, pos, raw, sent, dur, note in list(self.pos_log):
+            cells = [time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)), song, state,
+                     "" if pos is None else f"{pos:.1f}", "" if raw is None else f"{raw:.1f}",
+                     "" if sent is None else f"{sent:.1f}", "" if not dur else f"{dur:.1f}", note]
+            rows.append(",".join('"' + str(c).replace('"', '""') + '"' if any(ch in str(c) for ch in ',"\n')
+                                 else str(c) for c in cells))
+        return web.Response(text="\n".join(rows) + "\n", content_type="text/csv", charset="utf-8", headers={
+            "Content-Disposition": f'attachment; filename="art-matrix-song-positions-{time.strftime("%Y-%m-%d")}.csv"',
+            "Cache-Control": "no-store"})
 
     async def handle_history_csv(self, request):
         what = request.match_info["table"]
@@ -1579,6 +1697,7 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
       <a class=btn href="history/trains.csv" download>Trains CSV</a>
       <a class=btn href="history/predictions.csv" download>Predictions CSV</a>
       <a class=btn href="history/history.db" download>Whole database</a>
+      <a class=btn href="song-positions.csv" download>Song positions (lyrics timing)</a>
     </p>
   </div>
   <div>
@@ -1885,6 +2004,7 @@ async def main():
     panel.router.add_get("/history", bridge.handle_history)
     panel.router.add_get("/history/history.db", bridge.handle_history_db)
     panel.router.add_get("/history/{table}.csv", bridge.handle_history_csv)
+    panel.router.add_get("/song-positions.csv", bridge.handle_position_log)
     panel.router.add_post("/autoupdate/check", bridge.handle_autoupdate_check)
     panel.router.add_get("/schedule", bridge.handle_schedule)
     panel.router.add_post("/schedule", bridge.handle_schedule)
@@ -1908,6 +2028,7 @@ async def main():
         LOG.info("offering plugin %s", bridge.plugin.version)
     spawn(bridge.photos.keep_up())
     spawn(bridge.housekeeping())
+    spawn(bridge.watch_song_end())
     spawn(bridge.auto.run())
     spawn(bridge.history.run())
     spawn(bridge.schedule.run())

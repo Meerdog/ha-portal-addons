@@ -33,6 +33,8 @@ import aiohttp
 LOG = logging.getLogger("art_matrix_bridge")
 
 DEEZER_SEARCH = "https://api.deezer.com/search/artist"
+DEEZER_TRACKS = "https://api.deezer.com/search/track"
+DEEZER_TRACK = "https://api.deezer.com/track/"
 DEEZER_IMAGE_HOSTS = (".dzcdn.net",)
 LRCLIB = "https://lrclib.net/api"
 HEADERS = {"User-Agent": "ArtMatrixBridge/0.9 (Home Assistant add-on; personal use)"}
@@ -228,6 +230,7 @@ class Lyrics:
         self.enabled = enabled
         self.memo = _Memo()
         self.texts = OrderedDict()   # key -> bytes for the frame
+        self.lengths = {}            # memo key -> length (s) of the version picked
         self.last = ""
         self.recent = []             # the last few lookups, newest first, for the sidebar
 
@@ -236,23 +239,62 @@ class Lyrics:
         text = f"{fold(artist, 200)}|{fold(title, 200)}|{fold(album, 200)}".lower()
         return "l" + hashlib.sha1(text.encode()).hexdigest()[:15]
 
+    @staticmethod
+    def version_key(key, length):
+        """The frame's key for one version of a song's lyrics: another version
+        (a different length) gets another key, so the frame fetches it again."""
+        if not length:
+            return key
+        return "l" + hashlib.sha1(f"{key}|{round(length)}".encode()).hexdigest()[:15]
+
     def text(self, key):
         return self.texts.get(key)
+
+    def _keep(self, key, lines, length):
+        vkey = self.version_key(key, length)
+        self.texts[vkey] = lyrics_text(lines)
+        while len(self.texts) > 60:
+            self.texts.popitem(last=False)
+        self.memo.put(key, vkey)
+        self.lengths[key] = length
+        while len(self.lengths) > 400:
+            self.lengths.pop(next(iter(self.lengths)))
+        return vkey
 
     def _note(self, text):
         self.last = text
         self.recent = [time.strftime("%H:%M ") + text] + self.recent[:4]
 
-    async def lookup(self, artist, title, album, duration):
-        """The lyrics' key (see text()), or None. Never raises."""
+    async def lookup(self, artist, title, album, duration, settled=False):
+        """The lyrics' key (see text()), or None. Never raises.
+
+        `duration` is only a hint (None for none). With `settled`, the song's
+        length is known to be its own (well into the song): lyrics found
+        earlier for a version of another length (an edit, a live take, picked
+        with a stale length at a change of song) are looked up again, and a
+        closer version replaces them."""
         if not self.enabled or not artist or not title:
             return None
         key = self.key_for(artist, title, album)
         hit = self.memo.get(key)
         if hit is not None:
-            return hit[0]
+            had = self.lengths.get(key)
+            if not (settled and hit[0] and duration and had and abs(had - duration) > 2):
+                return hit[0]
+            try:
+                lines, length = await self._find(artist, title, album, duration)
+            except Exception as e:  # noqa: BLE001
+                LOG.info("lyrics for %r, second look: %s", title, e)
+                return hit[0]
+            if not lines or not length or abs(length - duration) >= abs(had - duration):
+                return hit[0]
+            vkey = self._keep(key, lines, length)
+            self._note(f"{fold(title)}: {len(lines)} lines (the {length:.0f} s version, not {had:.0f} s)")
+            LOG.info("lyrics for %r: switched to the %.0f s version (song is %.0f s, had %.0f s)",
+                     title, length, duration, had)
+            return vkey
         try:
-            lines = await self._find(artist, title, album, duration)
+            lines, length = await self._find(artist, title, album, duration)
         except Exception as e:  # noqa: BLE001
             LOG.info("lyrics for %r: %s", title, e)
             self._note(f"{fold(title)}: lookup failed ({e})")
@@ -262,16 +304,14 @@ class Lyrics:
             self._note(f"{fold(title)}: no timed lyrics on LRCLIB")
             self.memo.put(key, None, final="soon")
             return None
-        self.texts[key] = lyrics_text(lines)
-        while len(self.texts) > 60:
-            self.texts.popitem(last=False)
-        self.memo.put(key, key)
+        vkey = self._keep(key, lines, length)
         self._note(f"{fold(title)}: {len(lines)} lines")
-        LOG.info("lyrics for %r ready (%d lines)", title, len(lines))
-        return key
+        LOG.info("lyrics for %r ready (%d lines, %s version)", title, len(lines),
+                 f"{length:.0f} s" if length else "unknown length")
+        return vkey
 
     async def _find(self, artist, title, album, duration):
-        """The song's timed lines, or None. The length Home Assistant gives is
+        """(the song's timed lines or None, that version's length or None). The length Home Assistant gives is
         only a hint: at a change of song the WiiM can still be reporting the
         last song's length for a moment, so a length that doesn't match never
         rules lyrics out; it only picks between versions of the same song."""
@@ -284,13 +324,14 @@ class Lyrics:
             if duration and album:
                 params = {"artist_name": who, "track_name": what, "album_name": album,
                           "duration": str(int(round(duration)))}
-                lines = self._lines(await _json(self.session, f"{LRCLIB}/get", params))
+                item = await _json(self.session, f"{LRCLIB}/get", params)
+                lines = self._lines(item)
                 if lines:
-                    return lines
+                    return lines, self._length(item) or float(duration)
             found = await _json(self.session, f"{LRCLIB}/search", {"artist_name": who, "track_name": what})
-            lines = self._best(found, who, None, duration)
+            lines, length = self._best(found, who, None, duration)
             if lines:
-                return lines
+                return lines, length
         # one more way in: a plain search, kept only for a close title by the same artist
         who, what = main_artist(artist), plain_title(title)
         found = await _json(self.session, f"{LRCLIB}/search", {"q": f"{who} {what}"})
@@ -299,7 +340,8 @@ class Lyrics:
     @classmethod
     def _best(cls, found, who, what, duration):
         """Of LRCLIB's answers, the timed lyrics by this artist (and, given
-        `what`, with this title) whose length is closest to the song's."""
+        `what`, with this title) whose length is closest to the song's, and
+        that version's length: (lines, length) or (None, None)."""
         picks = []
         for n, item in enumerate(found if isinstance(found, list) else []):
             if not isinstance(item, dict) or not same_name(item.get("artistName", ""), who):
@@ -309,15 +351,20 @@ class Lyrics:
             lines = cls._lines(item)
             if not lines:
                 continue
-            try:
-                off = abs(float(item.get("duration") or 0) - duration) if duration else 0
-            except (TypeError, ValueError):
-                off = 0
-            picks.append((off, n, lines))
+            length = cls._length(item)
+            off = abs(length - duration) if duration and length else 0
+            picks.append((off, n, lines, length))
         if not picks:
-            return None
+            return None, None
         picks.sort(key=lambda p: (p[0], p[1]))
-        return picks[0][2]
+        return picks[0][2], picks[0][3]
+
+    @staticmethod
+    def _length(item):
+        try:
+            return float(item.get("duration") or 0) or None
+        except (AttributeError, TypeError, ValueError):
+            return None
 
     @staticmethod
     def _lines(item):
@@ -325,3 +372,59 @@ class Lyrics:
             return None
         lines = parse_lrc(item.get("syncedLyrics") or "")
         return lines if sum(1 for _, w in lines if w) >= 3 else None
+
+
+class Tempo:
+    """A song's beats per minute from Deezer's track details (Deezer gives 0
+    for many songs: then None, and the frame's song bar doesn't pulse)."""
+
+    def __init__(self, session, enabled=True):
+        self.session = session
+        self.enabled = enabled
+        self.memo = _Memo()
+
+    async def lookup(self, artist, title):
+        if not self.enabled or not artist or not title:
+            return None
+        key = f"{fold(artist, 200)}|{fold(title, 200)}".lower()
+        hit = self.memo.get(key)
+        if hit is not None:
+            return hit[0]
+        try:
+            bpm = await self._find(artist, title)
+        except Exception as e:  # noqa: BLE001
+            LOG.info("tempo for %r: %s", title, e)
+            self.memo.put(key, None, final=False)
+            return None
+        self.memo.put(key, bpm, final=True if bpm else "soon")
+        if bpm:
+            LOG.info("tempo for %r: %d bpm", title, bpm)
+        return bpm
+
+    async def _find(self, artist, title):
+        who, what = main_artist(artist), plain_title(title)
+        found = await _json(self.session, DEEZER_TRACKS,
+                            {"q": f'artist:"{who}" track:"{what}"', "limit": 10})
+        items = found.get("data") if isinstance(found, dict) else None
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            name = (item.get("artist") or {}).get("name", "") if isinstance(item.get("artist"), dict) else ""
+            if not same_name(name, who) or not same_name(plain_title(item.get("title") or ""), what):
+                continue
+            tid = item.get("id")
+            if not isinstance(tid, int):
+                continue
+            info = await _json(self.session, f"{DEEZER_TRACK}{tid}", {})
+            try:
+                bpm = float((info or {}).get("bpm") or 0)
+            except (AttributeError, TypeError, ValueError):
+                bpm = 0
+            # Deezer's figure is sometimes doubled or halved: keep it in a range
+            # a pulse can follow
+            while bpm > 200:
+                bpm /= 2
+            while 0 < bpm < 60:
+                bpm *= 2
+            return int(round(bpm)) or None
+        return None
