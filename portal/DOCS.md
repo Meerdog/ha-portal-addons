@@ -32,6 +32,7 @@ On the separate share port (8098), and nothing else:
 |---|---|
 | `/` | Front page: public pages marked listed (none by default, so it says "Nothing here") |
 | `/s/<token>/` | A share link, until it expires; after that it says the link has expired. Public pages never expire |
+| `/<name>/` | A short address you gave a link on the Sharing screen; opens the same page, with the same end date and pausing |
 | `/lib/<name>/<version>/` | Only the engine versions a live share uses |
 
 ## Options
@@ -113,6 +114,12 @@ it on the portal and every no-sign-in link to it, and lets you:
   updates show on it.
 - **Change a link's end date**, **list or unlist** it, **copy** it, or **end** it now.
 - **Back to sign-in only**: end every link made here for that page at once.
+- **Give it a short address**, like `share.tango.trading/stall-street`, so the link is easy
+  to type or say. The secret link keeps working too. A short address is easy to guess, so
+  anyone who tries it can open the page; it asks you to confirm first. **Remove short address**
+  takes it off. A removed name, or the name of an ended link, is retired: it answers "This link
+  has ended" and can only be given again to the same page, never another one. Names use
+  lowercase letters, digits and dashes; a few (like `s`, `lib`, `api`) are kept for the host.
 
 Anything that lets more people in (a new link, removing an end date, listing, turning an
 ended link back on) asks you to confirm first. Ending or shortening a link happens at once.

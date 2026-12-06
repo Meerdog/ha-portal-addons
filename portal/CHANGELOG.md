@@ -52,3 +52,12 @@
   the previous copy (60 per document), and a page can list and reopen earlier saves.
   Stale saves from another open tab are refused instead of overwriting newer answers.
   Only the portal listener answers; share links and the usage page do not.
+
+## 0.6.0
+- **Short addresses** for no-sign-in links: on the Sharing screen, give a link a name and it
+  also opens at `share.tango.trading/<name>/`, with the same end date, pausing and usage
+  counting as the secret link, which keeps working. Asks you to confirm, since a short name
+  is easy to guess. Removing a name, or ending its link, retires the name: it says the link
+  has ended and is never moved to another page.
+- Listed public pages on the share front page use their short address when they have one.
+- Portal usage shows a link's short address under its title.

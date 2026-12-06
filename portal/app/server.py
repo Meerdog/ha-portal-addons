@@ -611,27 +611,48 @@ class ShareHandler(Handler):
             share = shares_now().get(token) if pc.SHARE_TOKEN_RE.fullmatch(token) else None
             if not share:
                 return self.not_found()
-            if share['ended']:
+            return self.serve_share(share, rest, f'/s/{token}/')
+        m = re.match(r'^/([a-z0-9][a-z0-9-]*)(/.*)?$', path)
+        if m and links_mod.NAME_RE.fullmatch(m.group(1)) and m.group(1) not in links_mod.RESERVED:
+            target = LINKS.resolve(m.group(1))
+            if target == 'retired':
                 return self.send(410, share_message('This link has ended',
                                                     'Ask the person who sent it for a new one.'),
                                  headers=SHARE_HEADERS)
-            if share['expires'] <= time.time():
-                return self.send(410, share_message('This link has expired',
+            if target:
+                src, ident = target
+                share = next((x for x in shares_now().values()
+                              if (x.get('link_id') if src == 'here' else x.get('share_id')) == ident
+                              and x['source'] == src), None)
+                if share:
+                    return self.serve_share(share, m.group(2), f'/{m.group(1)}/')
+                return self.send(410, share_message('This link has ended',
                                                     'Ask the person who sent it for a new one.'),
                                  headers=SHARE_HEADERS)
-            if rest is None:
-                return self.send(301, '', headers={'Location': f'/s/{token}/', **SHARE_HEADERS})
-            kind = 'public' if share['forever'] else 'share'
-            if share['paused'] or U.is_paused(kind, share['id']):
-                return self.paused_page()
-            return self.static(share['site'], rest, share,
-                               extra=SHARE_HEADERS, count=(kind, share['id'], share['title']))
         clean = posixpath.normpath(urllib.parse.unquote(path))
         m = re.match(r'^/lib/([a-z0-9][a-z0-9-]*)/([^/]+)(/.+)$', clean)
         if m and (m.group(1), m.group(2)) in share_libs():
             return self.static(os.path.join(CONTENT, 'lib'), '/' + m.group(1) + '/' + m.group(2) + m.group(3),
                                None, extra={'Cache-Control': 'public, max-age=3600'})
         self.not_found()
+
+    def serve_share(self, share, rest, home):
+        """A share, reached by its secret link or its short name."""
+        if share['ended']:
+            return self.send(410, share_message('This link has ended',
+                                                'Ask the person who sent it for a new one.'),
+                             headers=SHARE_HEADERS)
+        if share['expires'] <= time.time():
+            return self.send(410, share_message('This link has expired',
+                                                'Ask the person who sent it for a new one.'),
+                             headers=SHARE_HEADERS)
+        if rest is None:
+            return self.send(301, '', headers={'Location': home, **SHARE_HEADERS})
+        kind = 'public' if share['forever'] else 'share'
+        if share['paused'] or U.is_paused(kind, share['id']):
+            return self.paused_page()
+        return self.static(share['site'], rest, share,
+                           extra=SHARE_HEADERS, count=(kind, share['id'], share['title']))
 
     def do_POST(self):
         self.not_found()
@@ -654,7 +675,8 @@ def public_home():
              and not U.is_paused('public', sh['id'])]
     if not items:
         return share_message('Nothing here', 'There is nothing at this address.')
-    links = ''.join(f'<li><a href="/s/{esc(sh["token"])}/">{esc(sh["title"])}</a></li>'
+    links = ''.join(f'<li><a href="/{esc(sh["name"])}/">{esc(sh["title"])}</a></li>' if sh.get('name') else
+                    f'<li><a href="/s/{esc(sh["token"])}/">{esc(sh["title"])}</a></li>'
                     for sh in sorted(items, key=lambda x: x['title'].lower()))
     return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(S["title"])}</title></head>'
@@ -738,6 +760,7 @@ def usage_rows():
             if not sh['forever']:
                 r['ends'] = time.strftime('%b %-d', time.localtime(sh['expires']))
             r['listed'] = sh['listed']
+            r['name'] = sh.get('name')
         r['repo_paused'] = bool(sh and sh['paused'])
     order = {'public': 0, 'share': 1, 'portal': 2}
     rows.sort(key=lambda r: (r['state'] in ('expired', 'gone', 'ended'), order.get(r['kind'], 3), -r['week'],
@@ -803,6 +826,8 @@ def usage_page(base):
             kind += f' · ends {r["ends"]}'
         if r['kind'] == 'public':
             kind += ' · no end date' + (' · listed' if r.get('listed') else '')
+        if r.get('name'):
+            kind += f' · /{r["name"]}/'
         if r['kind'] == 'portal' and r.get('links'):
             kind += f' · {r["links"]} no-sign-in link' + ('s' if r['links'] > 1 else '')
         state = r['state']
@@ -849,6 +874,19 @@ def link_url(token):
     return f"{S['share_url']}/s/{token}/" if S['share_url'] else f'/s/{token}/'
 
 
+def name_url(name):
+    return f"{S['share_url']}/{name}/" if S['share_url'] else f'/{name}/'
+
+
+def share_host():
+    return (urllib.parse.urlsplit(S['share_url']).netloc or 'share host') + '/'
+
+
+def suggested_name(sh):
+    base = sh.get('slug') or sh.get('share_id') or pc.slugify(sh['title'])
+    return re.sub(r'-+', '-', re.sub(r'[^a-z0-9-]', '-', base.lower())).strip('-')[:60]
+
+
 def hidden(**fields):
     return ''.join(f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">' for k, v in fields.items())
 
@@ -872,6 +910,19 @@ def link_card(base, sh, views, target):
     opts = ''.join(f'<option value="{k}"{" selected" if k == "7d" else ""}>{"From now: " + lbl if s else lbl}</option>'
                    for k, lbl, s in DURATIONS)
     acts = []
+    short = ''
+    if sh.get('name'):
+        nid = uid + 'n'
+        short = (f'<div class="row"><span class="mut" style="width:100%">Short address</span>'
+                 f'<input class="url" id="{nid}" readonly value="{esc(name_url(sh["name"]))}">'
+                 f'<button type="button" data-copy="{nid}">Copy</button>'
+                 + (form('unname', 'Remove short address', 'warn') if state != 'ended' else '') + '</div>'
+                 '<div class="row"><span class="mut" style="width:100%">Secret link (also works)</span></div>')
+    elif state != 'ended':
+        short = (f'<form method="post" action="{base}/sharing" class="row">{hidden(op="name", **target)}'
+                 f'<span class="mut">{esc(share_host())}</span><input class="url" style="flex:0 1 220px" name="name" '
+                 f'value="{esc(suggested_name(sh))}" aria-label="Short address" maxlength="60" '
+                 f'pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"><button>Give it a short address</button></form>')
     if state != 'ended':
         acts.append(f'<form method="post" action="{base}/sharing" class="row" style="margin:0">{hidden(op="set_end", **target)}'
                     f'<select name="dur" aria-label="New end date">{opts}</select><button>Set end date</button></form>')
@@ -887,7 +938,7 @@ def link_card(base, sh, views, target):
                 'if Claude changes the link again, the repo version wins.</p>')
     return (f'<div class="card"><b>{esc(sh["title"])}</b><span class="pill {tag[1]}">{esc(tag[0])}</span>'
             f'<div class="mut">{esc(end_text(sh, state))} · {views} view{"" if views == 1 else "s"} in 7 days · {esc(who)}</div>'
-            f'<div class="row"><input class="url" id="{uid}" readonly value="{esc(link_url(sh["token"]))}">'
+            f'{short}<div class="row"><input class="url" id="{uid}" readonly value="{esc(link_url(sh["token"]))}">'
             f'<button type="button" data-copy="{uid}">Copy</button></div>'
             f'<div class="row">{"".join(acts)}</div>{note}</div>')
 
@@ -1009,6 +1060,29 @@ def sharing_post(base, form):
         else:
             LINKS.update_share(raw, **kw)
 
+    if op == 'name':
+        name = (form.get('name') or '').strip().lower()
+        problem = LINKS.check_name(name, src, ident, sh['title'])
+        if problem:
+            return 'error', problem
+        if not confirmed:
+            lines = [f'"{sh["title"]}" will also open at {name_url(name)}, without signing in, for as long as '
+                     'this link works. The secret link keeps working too.',
+                     '!A short name is easy to guess or pass on, so anyone who tries that address can open the page, '
+                     'not only people you send it to.',
+                     'If you later remove the name or end the link, the name is retired: it never points to '
+                     'another page.']
+            return 'page', confirm_page(base, {**form, 'name': name}, 'Give it a short address?', lines,
+                                        'Use this address', back)
+        problem = LINKS.set_name(name, src, ident, sh['title'])
+        if problem:
+            return 'error', problem
+        log(f'sharing: {src}:{ident} now also at /{name}/')
+        return 'redirect', back
+    if op == 'unname':
+        LINKS.clear_name(src, ident)
+        log(f'sharing: removed short address for {src}:{ident}')
+        return 'redirect', back
     if op == 'end':
         change(end=True)
         log(f'sharing: ended {src}:{ident}')
