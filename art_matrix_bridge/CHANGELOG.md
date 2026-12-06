@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.9
+- Lyrics catch up on their own: while a song plays, the add-on asks Home Assistant to look at
+  the WiiM again every 30 seconds (after the song's first 20), so a drift between the lyrics and
+  the song can't build up for long. The frame eases out any small difference. Each look's
+  difference shows in the "Song positions" download ("30 s look: off by ...").
+
 ## 0.9.8
 - Lyrics stay with the song all the way through. A single odd position from the WiiM in the
   middle of a song (the bar jumping back to the start, say) is no longer taken as a seek: the

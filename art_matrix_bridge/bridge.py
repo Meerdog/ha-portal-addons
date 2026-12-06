@@ -133,6 +133,7 @@ TOKEN, TOKEN_FROM = find_token()
 # Coalesce the burst of state changes a track change produces (title first,
 # picture a moment later) into one update for the frame.
 SETTLE_S = 0.08
+KEEP_IN_STEP_S = 30   # how often a playing song's place is looked at again
 # Give up waiting for a slow cover after this and send the state without it.
 ART_TIMEOUT_S = 4.0
 # Switching albums (the M5 Dial, a new queue) can flash the old album and the
@@ -372,6 +373,7 @@ class Bridge:
         # the last few hundred song positions, for the sidebar's "Song position log"
         self.pos_log = collections.deque(maxlen=400)
         self.song_since = time.time()
+        self.in_step_ask = 0.0        # when keep_in_step last asked
         self.artist_photos = ArtistPhotos(session, self.cache, make_cover,
                                           OPT.get("artist_photos", True) is not False)
         self.lyrics = Lyrics(session, OPT.get("lyrics", True) is not False)
@@ -735,6 +737,8 @@ class Bridge:
             self.pos_offset = raw - old
             note = f"jump to {raw:.1f} s held until the WiiM says it again"
             spawn(self.refresh_wiim("check a jump"))
+        if not note and old is not None and raw is not None and time.time() - self.in_step_ask < 10:
+            note = f"30 s look: off by {raw - old:+.1f} s"
         new = self.position_now()
         self.pos_log.append((time.time(), self.state.get("title") or "", state,
                              self.position[0] if self.position else None, raw, new, self.duration, note))
@@ -822,6 +826,22 @@ class Bridge:
                     await self.refresh_wiim("a song ran out")
             except Exception as e:  # noqa: BLE001
                 LOG.warning("song end watch: %s", e)
+
+    async def keep_in_step(self):
+        """While a song plays, ask Home Assistant to look at the WiiM again every
+        30 seconds, so a drift between the lyrics and the song never builds up
+        for long: the frame eases out any small difference a fresh figure shows.
+        (Gentle on the WiiM: one look each 30 s, past each song's first 20 s,
+        when the 5 and 12 s looks have already been made.)"""
+        while True:
+            await asyncio.sleep(KEEP_IN_STEP_S)
+            try:
+                if (self.state.get("state") == "playing" and self.duration
+                        and time.time() - self.song_since > 20 and self.past_end() == 0):
+                    self.in_step_ask = time.time()
+                    await self.refresh_wiim("keep the lyrics in step")
+            except Exception as e:  # noqa: BLE001
+                LOG.warning("keep in step: %s", e)
 
     def _raw_position(self):
         """Home Assistant's own figure, run on to now, with no offset."""
@@ -2029,6 +2049,7 @@ async def main():
     spawn(bridge.photos.keep_up())
     spawn(bridge.housekeeping())
     spawn(bridge.watch_song_end())
+    spawn(bridge.keep_in_step())
     spawn(bridge.auto.run())
     spawn(bridge.history.run())
     spawn(bridge.schedule.run())
