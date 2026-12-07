@@ -29,6 +29,11 @@ Send for every card read. Answers `{"known": true, "k": "a", "t": "9f8e7d6c", "r
 or `{"known": false, "rev": 42}`. An unknown card appears on the Cards page to link.
 The Dial should still act on its own copy first, so cards work when HA is down.
 
+## POST /dial/play  `{"id": "<22-character Spotify album id>"}` (0.2.1)
+Send when the Dial starts an album from its own menu, just before asking Spotify. Answers
+`{"ok": true, "known": true}` and fires `album_dial_play` in Home Assistant, which the Art
+Matrix Bridge uses to show the album sooner. Nothing depends on the answer.
+
 ## POST /dial/pair  `{"uid": "...", "uri": "spotify:album:...", "title": "...", "artist": "..."}`
 After pairing a card on the Dial itself. Adds the album if it's new and links the card.
 Answers `{"k": "a", "t": "<album id>", "uid": "...", "rev": 43}`.

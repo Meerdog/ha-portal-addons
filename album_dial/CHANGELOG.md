@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+- A card tap's `album_dial_card` event now names the album (`album`, `artist`) for an album
+  card.
+- `/dial/play` (for Dial firmware 0.15.2): the Dial says which album it is starting from its
+  menu, and the add-on fires an `album_dial_play` event with the album's name. The Art Matrix
+  Bridge 0.9.10 uses both to show a new album sooner.
 ## 0.2.0
 - For Dial firmware 0.15: the library as plain lines (`/dial/albums.txt`), covers by
   Spotify id, and `/dial/card` for cards paired on the Dial or through the phone app.

@@ -22,7 +22,7 @@ import aiohttp
 from aiohttp import web
 
 import spotify
-from library import ALBUM_ID, ID_OK, Library, LibraryError, clean_uid
+from library import ALBUM_ID, ID_OK, Library, LibraryError, clean_uid, spotify_album_id
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 LOG = logging.getLogger("album_dial")
@@ -127,11 +127,11 @@ class App:
                 raise LookupError(f"Home Assistant answered {r.status} for {entity}")
             return await r.json()
 
-    async def fire_event(self, data):
+    async def fire_event(self, data, event="album_dial_card"):
         if not self.opts.get("card_events", True) or not self.token:
             return
         try:
-            async with self.session.post(f"{SUPERVISOR}/api/events/album_dial_card",
+            async with self.session.post(f"{SUPERVISOR}/api/events/{event}",
                                          headers={"Authorization": f"Bearer {self.token}"},
                                          json=data) as r:
                 await r.read()
@@ -360,11 +360,34 @@ class App:
             return refuse("bad uid")
         uid = clean_uid(body.get("uid"))
         if card:
-            spawn(self.fire_event({"uid": uid, "known": True, "kind": card["kind"], "to": card["to"]}))
+            event = {"uid": uid, "known": True, "kind": card["kind"], "to": card["to"]}
+            # 0.2.1: the album's name, so the Art Matrix Bridge can show it the
+            # moment the WiiM names it
+            album = self.lib.album(card["to"]) if card["kind"] == "album" else None
+            if album:
+                event.update(album=album["title"], artist=album["artist"])
+            spawn(self.fire_event(event))
             return web.json_response({"known": True, "k": "a" if card["kind"] == "album" else "s",
                                       "t": card["to"], "rev": self.lib.rev})
         spawn(self.fire_event({"uid": uid, "known": False}))
         return web.json_response({"known": False, "rev": self.lib.rev})
+
+    async def dial_play(self, request):
+        """0.2.1, for Dial firmware 0.15.2: the Dial is starting an album from
+        its own menu. Fires album_dial_play with the album's name."""
+        if not self.dial_ok(request):
+            raise web.HTTPUnauthorized(text="wrong dial token")
+        body = await read_json(request)
+        aid = spotify_album_id(str(body.get("uri") or "")) or spotify_album_id(
+            "spotify:album:" + str(body.get("id") or ""))
+        if not aid:
+            return refuse("bad album id")
+        event = {"id": aid}
+        album = self.lib.album_by_uri(f"spotify:album:{aid}")
+        if album:
+            event.update(album=album["title"], artist=album["artist"])
+        spawn(self.fire_event(event, "album_dial_play"))
+        return web.json_response({"ok": True, "known": album is not None})
 
     async def dial_pair(self, request):
         """Pairing done on the Dial itself (tap a blank card while an album
@@ -501,6 +524,7 @@ def dial_app(app):
     r.add_get("/dial/library", app.dial_library)
     r.add_get("/dial/cover/{id}.jpg", app.dial_cover)
     r.add_post("/dial/tap", app.dial_tap)
+    r.add_post("/dial/play", app.dial_play)
     r.add_post("/dial/pair", app.dial_pair)
     r.add_get("/dial/albums.txt", app.dial_albums_txt)
     r.add_get("/dial/scover/{sid}.jpg", app.dial_spotify_cover)

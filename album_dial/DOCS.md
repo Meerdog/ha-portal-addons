@@ -30,7 +30,10 @@ the add-on's address (`http://<host>:8097`), or `off` to stop syncing.
   one on the Dial as `libkey`. Without it, anyone on your home network can read the
   library (album names and cards, nothing else).
 - `card_events`: fires an `album_dial_card` event in Home Assistant on each card tap
-  (`uid`, `known`, and `kind`/`to` for a linked card), for automations.
+  (`uid`, `known`, and `kind`/`to` for a linked card, plus `album`/`artist` for an album
+  card), and, with Dial firmware 0.15.2 or newer, an `album_dial_play` event (`id`,
+  `album`, `artist`) when an album is started from the Dial's own menu. The Art Matrix
+  Bridge (0.9.10 or newer) uses them to show the new album sooner.
 
 ## Data
 `/data/library.json` and `/data/covers/`, kept across updates and included in

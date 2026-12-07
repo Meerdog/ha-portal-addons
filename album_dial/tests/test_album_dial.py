@@ -1,3 +1,4 @@
+import asyncio
 """Run from the add-on folder: python3 -m pytest tests -q
 Uses made-up albums and fake Spotify answers; nothing goes to the network."""
 import io
@@ -164,8 +165,27 @@ async def test_panel_and_dial(aiohttp_client, app_obj):
     assert page["dial"]["rev"] == lib["rev"]
     r = await panel.post("/api/cards", json={"uid": "04:01:02:03:04:05:06", "kind": "album", "to": a["id"]})
     assert r.status == 200
+    fired = []
+    async def fire(data, event="album_dial_card"):
+        fired.append((event, data))
+    app_obj.fire_event = fire
     r = await dial.post("/dial/tap", json={"uid": "04:01:02:03:04:05:06"}, headers=h)
     assert (await r.json()) == {"known": True, "k": "a", "t": a["id"], "rev": app_obj.lib.rev}
+    await asyncio.sleep(0)
+    assert fired[-1] == ("album_dial_card", {"uid": "04:01:02:03:04:05:06", "known": True, "kind": "album",
+                                             "to": a["id"], "album": "Tidewater", "artist": "Ada Quill"}), fired
+
+    # 0.2.1: an album started from the Dial's menu
+    r = await dial.post("/dial/play", json={"id": AID1})
+    assert r.status == 401
+    r = await dial.post("/dial/play", json={"id": AID1}, headers=h)
+    assert (await r.json()) == {"ok": True, "known": True}
+    await asyncio.sleep(0)
+    assert fired[-1] == ("album_dial_play", {"id": AID1, "album": "Tidewater", "artist": "Ada Quill"}), fired
+    r = await dial.post("/dial/play", json={"id": AID2}, headers=h)
+    assert (await r.json())["known"] is False
+    r = await dial.post("/dial/play", json={"id": "nope"}, headers=h)
+    assert r.status == 400
     r = await dial.get(f"/dial/library?rev={lib['rev']}", headers=h)
     assert len((await r.json())["cards"]) == 1
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.10
+- New albums show sooner. When the cover starts to change, the add-on asks Home Assistant to
+  look at the WiiM again after 1, 2.5 and 4.5 seconds instead of waiting to hear of it. Only a
+  few looks per change: the WiiM is never polled fast all the time, which can make it stop
+  answering.
+- Albums started from the M5 Dial show the moment the WiiM names them. The add-on listens for
+  the Album Dial add-on's events (a card read; with Dial firmware 0.15.2, also an album picked
+  on the Dial itself). With Album Dial 0.2.1 the event names the album, so the frame skips the
+  usual settle wait for it and holds back the album the WiiM had before, for up to 20 seconds.
 ## 0.9.9
 - Lyrics catch up on their own: while a song plays, the add-on asks Home Assistant to look at
   the WiiM again every 30 seconds (after the song's first 20), so a drift between the lyrics and

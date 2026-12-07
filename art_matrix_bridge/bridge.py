@@ -143,6 +143,18 @@ ART_TIMEOUT_S = 4.0
 # once). The first cover after the music has been off goes out straight away.
 RECENT_PLAY_S = 60
 HOLD_MAX_FACTOR = 3
+# 0.9.10: once a cover starts to change, Home Assistant is asked to look at the
+# WiiM again after these waits (seconds), so the new album is heard of sooner.
+# A handful of looks per change, never steady fast polling: asked too often,
+# the WiiM's own web server can stop answering.
+HURRY_LOOKS = (1.0, 1.5, 2.0)
+# When the Album Dial add-on says the Dial started an album (its
+# album_dial_card / album_dial_play events), these looks follow, and that
+# album goes out the moment the WiiM names it; anything else (the album the
+# WiiM had before) waits, for up to EXPECT_S.
+DIAL_EVENTS = ("album_dial_card", "album_dial_play")
+DIAL_LOOKS = (0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0)
+EXPECT_S = 20.0
 MEMORY_CACHE = 300
 MAX_WAIT_S = 30
 # Cover files kept on disk (newest first); older ones are removed once a day.
@@ -219,6 +231,21 @@ def ascii_fold(text, limit=80):
         return ""
     folded = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii")
     return " ".join(folded.split())[:limit]
+
+
+def album_key(name):
+    """An album name boiled down for comparing: no "(Remastered ...)" or
+    "[Deluxe]", no " - 2011 Remaster", lower case letters and digits only."""
+    name = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", name or "")
+    name = re.sub(r"\s-\s.*$", "", name)
+    return re.sub(r"[^0-9a-z]+", "", name.casefold())
+
+
+def album_matches(want, got):
+    a, b = album_key(want), album_key(got)
+    if not a or not b:
+        return False
+    return a == b or (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a)))
 
 
 def art_key(picture):
@@ -386,6 +413,10 @@ class Bridge:
         self.held = None     # (cover key, first seen, raw state) of a cover waiting out a switch
         self.release_task = None
         self.last_played = 0.0  # when a cover was last shown with music playing
+        self.expect = None    # {"album", "artist", "until", "why"}: the album the Dial just started
+        self.dial_subs = {}   # websocket ids of our Album Dial event subscriptions
+        self.hurry_gen = 0    # a newer burst of looks stops an older one
+        self.hurry_task = None
         self.timings = {}
         self.plugin = PluginStore()
         self.photos = PhotoLibrary(
@@ -463,7 +494,8 @@ class Bridge:
                             continue
                         data = json.loads(msg.data)
                         if (link.got(data) or self.controls.on_event(data)
-                                or self.home.on_event(data) or self.alerts.on_event(data)):
+                                or self.home.on_event(data) or self.alerts.on_event(data)
+                                or self.on_dial_event(data)):
                             continue
                         if data.get("id") == 1 and data.get("type") == "result":
                             states = data.get("result") or []
@@ -488,6 +520,7 @@ class Bridge:
                             spawn(self.controls.attach(link, states))
                             spawn(self.home.attach(link, states))
                             spawn(self.alerts.attach(link))
+                            spawn(self.watch_dial(link))
                         elif data.get("type") == "event" and data.get("id") == 2:
                             to_state = (((data.get("event") or {}).get("variables") or {})
                                         .get("trigger") or {}).get("to_state")
@@ -501,6 +534,7 @@ class Bridge:
             self.controls.detach()
             self.home.detach()
             self.alerts.detach()
+            self.dial_subs = {}
             await asyncio.sleep(3)
 
     def on_extra_helper(self, entity, state):
@@ -524,6 +558,88 @@ class Bridge:
             if st is not None:
                 await self.publish(st)
 
+    # ---- the Album Dial ------------------------------------------------------
+
+    async def watch_dial(self, link):
+        """Listen for the Album Dial add-on's events: a card read, or (Dial
+        firmware 0.15.2 on) an album started from the Dial's own menu."""
+        subs = {}
+        for event in DIAL_EVENTS:
+            try:
+                r = await link.call({"type": "subscribe_events", "event_type": event})
+            except Exception as e:  # noqa: BLE001
+                LOG.info("couldn't listen for %s: %s", event, e)
+                continue
+            if r.get("success"):
+                subs[r.get("id")] = event
+        self.dial_subs = subs
+
+    def on_dial_event(self, data):
+        """A websocket event message. True if it was one of the Dial's."""
+        kind = self.dial_subs.get(data.get("id"))
+        if kind is None:
+            return False
+        if data.get("type") == "event":
+            self.dial_started(((data.get("event") or {}).get("data")) or {}, kind)
+        return True
+
+    def dial_started(self, body, kind):
+        if kind == "album_dial_card" and not body.get("known"):
+            return  # a blank card: nothing plays
+        album = ascii_fold(body.get("album"))
+        why = "the Dial started " + (repr(album) if album else "an album")
+        if album and not album_matches(album, self.state.get("album")):
+            self.expect = {"album": album, "artist": ascii_fold(body.get("artist")),
+                           "until": time.monotonic() + EXPECT_S, "why": why}
+            LOG.info("%s: showing it as soon as the WiiM names it", why)
+            self.hurry(DIAL_LOOKS, why, done=lambda: self.expect is None)
+        else:
+            LOG.info("%s: looking at the WiiM sooner", why)
+            self.hurry(DIAL_LOOKS, why)
+
+    def hurry(self, waits, why, done=None, replace=True):
+        """A few quick looks at the WiiM, through Home Assistant, ending early
+        once done() is true. Unless replace, a burst already under way
+        carries on instead."""
+        if not replace and self.hurry_task is not None and not self.hurry_task.done():
+            return
+        self.hurry_gen += 1
+        self.hurry_task = spawn(self._hurry(self.hurry_gen, waits, why, done))
+
+    async def _hurry(self, gen, waits, why, done):
+        for wait in waits:
+            await asyncio.sleep(wait)
+            if gen != self.hurry_gen or (done is not None and done()):
+                return
+            await self.refresh_wiim(why)
+
+    def _expected(self, st, key):
+        """With the Dial's album awaited: False to send this state now (it is
+        that album, or nothing is awaited any more), True to hold it."""
+        exp = self.expect
+        if exp is None:
+            return None
+        now = time.monotonic()
+        if now > exp["until"]:
+            LOG.info("%s, but the WiiM didn't name it in %d s", exp["why"], EXPECT_S)
+            self.expect = None
+            return None
+        attrs = st.get("attributes") or {}
+        if album_matches(exp["album"], ascii_fold(attrs.get("media_album_name"))):
+            LOG.info("%s: here it is", exp["why"])
+            self.expect, self.held = None, None
+            return False
+        if key[:16] == self.state["key"][:16]:
+            return False  # still the album shown: nothing changes on the frame
+        if self.held is None or self.held[0] != key:
+            LOG.info("holding %s while the Dial's album is on its way", key)
+            self.held = (key, now, st)
+        else:
+            self.held = (key, self.held[1], st)
+        if self.release_task is None or self.release_task.done():
+            self.release_task = spawn(self._release(exp["until"] - now))
+        return True
+
     def _hold_for_switch(self, st, key, state):
         """True if this cover should wait: music was playing a moment ago and
         the cover is changing. Keeps the latest state and releases it once the
@@ -532,6 +648,9 @@ class Bridge:
         now = time.monotonic()
         if self.state["state"] == "playing" and self.state["key"] != "none":
             self.last_played = now
+        waiting = self._expected(st, key)
+        if waiting is not None:
+            return waiting
         if (settle <= 0 or key[:16] == self.state["key"][:16]
                 or now - self.last_played > RECENT_PLAY_S):
             self.held = None
@@ -540,6 +659,7 @@ class Bridge:
             self.held = (key, now, st)
             if key != "none":
                 LOG.info("cover changing: holding %s until it settles", key)
+                self.hurry(HURRY_LOOKS, "a new cover", done=lambda: self.held is None, replace=False)
                 picture = (st.get("attributes") or {}).get("entity_picture")
                 if self.cache.get(key) is None and picture:
                     spawn(self._prefetch(picture, key))
