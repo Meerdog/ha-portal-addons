@@ -136,6 +136,7 @@ SETTLE_S = 0.08
 KEEP_IN_STEP_S = 30   # how often a playing song's place is looked at again
 # Give up waiting for a slow cover after this and send the state without it.
 ART_TIMEOUT_S = 4.0
+KEEP_COVER_STATES = ("playing", "paused", "buffering")   # music not stopped: a missing picture is a blip
 # Switching albums (the M5 Dial, a new queue) can flash the old album and the
 # one the WiiM last had before the new one arrives. While music was playing in
 # the last minute, a new cover waits until it has been the same, and playing,
@@ -678,6 +679,25 @@ class Bridge:
             self.release_task = spawn(self._release(due - waited))
         return True
 
+    def _keep_cover(self, new):
+        """The cover key to keep when `new` has none but is still the same song
+        (or the same album) and music hasn't stopped: Home Assistant's
+        entity_picture can drop out for a few seconds mid-song, and a download
+        can time out. Sending "none" then made the frame hand the screen to its
+        next mode until the picture came back. None when there is nothing to keep."""
+        old = self.state
+        if new["key"] != "none" or old.get("key", "none") == "none":
+            return None
+        if new["state"] not in KEEP_COVER_STATES or old.get("state") not in KEEP_COVER_STATES:
+            return None
+        same_song = new["title"] == old.get("title") and new["artist"] == old.get("artist")
+        same_album = bool(new["album"]) and new["album"] == old.get("album")
+        if not (same_song or same_album):
+            return None
+        if self.cache.get(old["key"]) is None:
+            return None
+        return old["key"]
+
     async def _release(self, delay):
         await asyncio.sleep(max(0.05, delay) + 0.02)
         self.release_task = None  # so a cover that changed meanwhile can set a new timer
@@ -712,6 +732,11 @@ class Bridge:
             "artist": ascii_fold(attrs.get("media_artist") or attrs.get("media_album_artist")),
             "album": ascii_fold(attrs.get("media_album_name")),
         }
+        kept = self._keep_cover(new)
+        if kept:
+            # Home Assistant dropped the picture for a moment: carry on with the cover we have
+            key = new["key"] = kept
+            picture = self.picture
         if self._hold_for_switch(st, key, new["state"]):
             return
         self.picture, self.last_state = picture, st
@@ -755,8 +780,13 @@ class Bridge:
                 await asyncio.wait_for(self.fetch_art(picture, key), ART_TIMEOUT_S)
                 LOG.info("cover %s ready in %.0f ms", key, (time.monotonic() - t0) * 1000)
             except Exception as e:  # noqa: BLE001
-                LOG.warning("cover fetch failed (%s), sending state without it", e)
-                new["key"] = "none"
+                kept = self._keep_cover(dict(new, key="none"))
+                if kept:
+                    LOG.warning("cover fetch failed (%s), keeping the cover on show", e)
+                    new["key"] = kept
+                else:
+                    LOG.warning("cover fetch failed (%s), sending state without it", e)
+                    new["key"] = "none"
 
         new["changed"] = time.time()
         test = self.test

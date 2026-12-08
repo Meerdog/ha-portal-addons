@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.12
+- The frame no longer flips to another mode for a few seconds in the middle of a song. Home
+  Assistant can lose the WiiM's picture for a moment, or a cover download can time out, and the
+  add-on then told the frame there was no cover, so the frame handed the screen on until the
+  picture came back. While the same song (or the same album) is still playing or paused, the
+  add-on now keeps the cover it has.
+
 ## 0.9.11
 - Lyrics no longer get stuck on the now playing card. After a song is moved to the WiiM midway,
   the WiiM can give the wrong length for it, so the song seemed to have ended and the frame held
