@@ -387,6 +387,10 @@ class Bridge:
         # Home Assistant's media_position; None when the WiiM doesn't say
         self.position = None
         self.duration = None
+        # 0.9.11: a song length the WiiM keeps giving although the song is plainly
+        # still playing past it (seen after a song is moved to the WiiM midway):
+        # (title, artist, length). Not passed on, so the frame keeps the lyrics.
+        self.bad_duration = None
         # seconds to take off Home Assistant's position: at a change of song the
         # WiiM can carry on counting from the last song's place (see new_song_position)
         self.pos_offset = None
@@ -816,8 +820,13 @@ class Bridge:
             self.duration = float(attrs["media_duration"]) if attrs.get("media_duration") else None
         except (TypeError, ValueError):
             self.duration = None
+        if self.bad_duration and (self.bad_duration[:2] != (self.state.get("title"), self.state.get("artist"))
+                                  or self.duration is None or abs(self.duration - self.bad_duration[2]) > 1):
+            self.bad_duration = None
         pos, at = attrs.get("media_position"), attrs.get("media_position_updated_at")
-        old = self.position_now()
+        # 0.9.11: unclamped, so a song running past its (wrong) length isn't taken
+        # for a jump back to its end each time the WiiM gives a fresh figure
+        old = self.position_now(clamp=False)
         was_playing = self.position is not None and self.position[2]
         try:
             from datetime import datetime
@@ -859,7 +868,7 @@ class Bridge:
             spawn(self.refresh_wiim("check a jump"))
         if not note and old is not None and raw is not None and time.time() - self.in_step_ask < 10:
             note = f"30 s look: off by {raw - old:+.1f} s"
-        new = self.position_now()
+        new = self.position_now(clamp=False)
         self.pos_log.append((time.time(), self.state.get("title") or "", state,
                              self.position[0] if self.position else None, raw, new, self.duration, note))
         return old is not None and new is not None and abs(new - old) > 2.5
@@ -917,29 +926,57 @@ class Bridge:
         LOG.debug("lyrics second look (%s)", why)
         spawn(self.find_extras(*args, self.duration, settled=True))
 
+    def song_length(self):
+        """The song's length in seconds, or None when unknown or not to be trusted."""
+        return None if self.bad_duration else self.duration
+
     def past_end(self):
         """Seconds the playing song has run past its own length (0 if not)."""
-        if self.state.get("state") != "playing" or not self.duration:
+        if self.state.get("state") != "playing" or not self.song_length():
             return 0.0
         raw = self._raw_position()
         if raw is None:
             return 0.0
         return max(0.0, raw - (self.pos_offset or 0.0) - self.duration)
 
+    async def distrust_length(self, over):
+        """Fresh figures from the WiiM still put the same song past its own
+        length: the length is wrong, not the song over. Stop passing it on, so
+        the frame goes back to the lyrics instead of holding the now playing card."""
+        song = (self.state.get("title"), self.state.get("artist"))
+        self.bad_duration = (song[0], song[1], self.duration)
+        LOG.info("%s - %s: the WiiM still says it is %.0f s past its %.0f s length after a fresh "
+                 "look, so that length is wrong; the frame keeps the lyrics going",
+                 song[1], song[0], over, self.duration or 0)
+        self.pos_log.append((time.time(), song[0] or "", self.state.get("state"),
+                             self.position[0] if self.position else None, self._raw_position(),
+                             self.position_now(), self.duration,
+                             f"song length {self.duration:.0f} s is wrong (still playing {over:.0f} s past it)"))
+        await self.nudge()
+
     async def watch_song_end(self):
         """A song that runs out with no word of the next one means Home Assistant
         missed the change (the frame would sit on the last lines of the lyrics):
         ask it to look at the WiiM again, 4 s past the end and then every 6 s,
         up to 5 times a song."""
-        asked, song = 0, None
+        asked, song, first_ask = 0, None, None
         while True:
             await asyncio.sleep(2)
             try:
                 now_song = (self.state.get("title"), self.state.get("artist"))
                 if now_song != song:
-                    asked, song = 0, now_song
+                    asked, song, first_ask = 0, now_song, None
                 over = self.past_end()
+                if over == 0:
+                    asked, first_ask = 0, None
+                # 0.9.11: two looks made and a figure from after the first one
+                # still has this song past its end: the length is what's wrong
+                if (asked >= 2 and over >= 4 + 6 * asked - 2 and first_ask and self.position
+                        and self.position[1] > first_ask):
+                    await self.distrust_length(over)
+                    continue
                 if over >= 4 + 6 * asked and asked < 5:
+                    first_ask = first_ask or time.time()
                     asked += 1
                     LOG.info("%s - %s ran out %.0f s ago with no next song: asking Home Assistant "
                              "to look at the WiiM again (%d of 5)", song[1], song[0], over, asked)
@@ -956,7 +993,7 @@ class Bridge:
         while True:
             await asyncio.sleep(KEEP_IN_STEP_S)
             try:
-                if (self.state.get("state") == "playing" and self.duration
+                if (self.state.get("state") == "playing" and self.song_length()
                         and time.time() - self.song_since > 20 and self.past_end() == 0):
                     self.in_step_ask = time.time()
                     await self.refresh_wiim("keep the lyrics in step")
@@ -970,14 +1007,14 @@ class Bridge:
         pos, stamp, playing = self.position
         return pos + max(0.0, time.time() - stamp) if playing else pos
 
-    def position_now(self):
-        """Seconds into the song now, or None."""
+    def position_now(self, clamp=True):
+        """Seconds into the song now, or None (held at the song's end unless clamp=False)."""
         pos = self._raw_position()
         if pos is None:
             return None
         if self.pos_offset is not None:
             pos -= self.pos_offset
-        if self.duration:
+        if clamp and self.song_length():
             pos = min(pos, self.duration)
         return max(0.0, pos)
 
@@ -1076,7 +1113,7 @@ class Bridge:
             "X-Lyrics": s.get("lyrics_key") or "-",
             "X-Bpm": str(s.get("bpm") or 0),
             "X-Pos": self._ms(None if test is not None and test.index is not None else self.position_now()),
-            "X-Dur": self._ms(self.duration),
+            "X-Dur": self._ms(self.song_length()),
             "X-Plugin-Version": self.plugin.version or "none",
             **self.controls.header(),
             **self.home.header(),

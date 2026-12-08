@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.11
+- Lyrics no longer get stuck on the now playing card. After a song is moved to the WiiM midway,
+  the WiiM can give the wrong length for it, so the song seemed to have ended and the frame held
+  the card for the rest of it. When two fresh looks at the WiiM still put the same song past its
+  length, the add-on stops passing that length on and the lyrics carry on. The "Song positions"
+  download notes it ("song length ... is wrong").
+- A song running past its length is no longer mistaken for a jump back to its end.
+
 ## 0.9.10
 - New albums show sooner. When the cover starts to change, the add-on asks Home Assistant to
   look at the WiiM again after 1, 2.5 and 4.5 seconds instead of waiting to hear of it. Only a
