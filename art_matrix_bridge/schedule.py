@@ -145,6 +145,43 @@ def active(slots, now):
     return best
 
 
+
+def screen_events(slots, now, days=7, most=24):
+    """The screen's on/off times from now to `days` ahead, plus the last one
+    before now, as [(unix seconds, on)], oldest first. The frame keeps this
+    copy (frame release 28) so it still switches itself on and off while it
+    can't reach the add-on. Only slots that switch the screen count. A slot
+    turning the screen "on" gives on at its start and off at its end; "off"
+    the other way round. When two land on the same minute, the slot starting
+    wins, as it does here (an end is listed first)."""
+    found = []
+    for slot in slots:
+        if not slot.get("on", True) or slot.get("screen") not in ("on", "off"):
+            continue
+        on_at_start = slot["screen"] == "on"
+        start, end = _minutes(slot["start"]), _minutes(slot["end"])
+        for back in range(-1, days + 2):
+            day = now.date() + dt.timedelta(days=back)
+            if day.weekday() not in slot["days"]:
+                continue
+            begins = dt.datetime.combine(day, dt.time(start // 60, start % 60), now.tzinfo)
+            ends_day = day + dt.timedelta(days=1 if end <= start else 0)
+            ends = dt.datetime.combine(ends_day, dt.time(end // 60, end % 60), now.tzinfo)
+            found.append((int(begins.timestamp()), 1, on_at_start))
+            found.append((int(ends.timestamp()), 0, not on_at_start))
+    found.sort()
+    # one entry per moment: the last word at that minute (the frame sorts by time only)
+    merged = {}
+    for t, kind, on in found:
+        merged[t] = (t, kind, on)
+    found = sorted(merged.values())
+    horizon = now.timestamp() + days * 86400
+    past = [e for e in found if e[0] <= now.timestamp()]
+    ahead = [e for e in found if now.timestamp() < e[0] <= horizon]
+    out = past[-1:] + ahead
+    return [(t, on) for t, _kind, on in out[:most]]
+
+
 class Scheduler:
     def __init__(self, controls, tz_source, path="/data/schedule.json", tick_s=15):
         self.controls = controls       # controls.Controls
@@ -313,6 +350,19 @@ class Scheduler:
                 await asyncio.wait_for(self.wake.wait(), self.tick_s)
             except asyncio.TimeoutError:
                 pass
+
+    def frame_header(self):
+        """X-Sched for the frame: "1" then <unix>:<1|0> for each screen
+        change (see screen_events). Just "1" when schedules are off or none
+        switch the screen, so the frame drops its copy too."""
+        if not self.enabled:
+            return "1"
+        try:
+            events = screen_events(self.slots, self._now())
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("schedule: couldn't list screen times for the frame: %r", e)
+            return "1"
+        return " ".join(["1"] + [f"{t}:{1 if on else 0}" for t, on in events])
 
     # ---- the page -------------------------------------------------------------------
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.13
+- The frame can carry on while Home Assistant or the add-on is down (frame release 28). With
+  every answer, the add-on now tells the frame how long Home Assistant has been gone, if it
+  is, so the frame can show a small dot after 3 minutes. It also sends the screen's on and off
+  times from your schedules for the coming week, so the frame still switches itself on and off
+  when it can't reach the add-on at all. Older frame releases ignore both.
+
 ## 0.9.12
 - The frame no longer flips to another mode for a few seconds in the middle of a song. Home
   Assistant can lose the WiiM's picture for a moment, or a cover download can time out, and the

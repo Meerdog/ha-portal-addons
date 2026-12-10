@@ -445,6 +445,7 @@ class Bridge:
                                cf_id=OPT.get("auto_update_cf_client_id") or "",
                                cf_secret=OPT.get("auto_update_cf_client_secret") or "")
         self.ha_status = "Connecting to Home Assistant."
+        self.ha_lost = time.monotonic()  # when the link to Home Assistant went; None while signed in
         self.tune_sig = tuning_sig()
         self.picture = None       # the playing cover's address in Home Assistant
         self.last_raw = None      # (cover key, original image bytes) of the last cover fetched
@@ -488,6 +489,7 @@ class Bridge:
                                               "Check that Home Assistant API access is on for it.")
                         raise RuntimeError(f"auth failed: {auth}")
                     self.ha_status = "Signed in to Home Assistant, loading."
+                    self.ha_lost = None
 
                     await ws.send_json({"id": 1, "type": "get_states"})
                     await ws.send_json({"id": 2, "type": "subscribe_trigger",
@@ -536,6 +538,8 @@ class Bridge:
             else:
                 LOG.warning("Home Assistant closed the connection (%s), retrying",
                             ws.close_code if ws is not None else "?")
+            if self.ha_lost is None:
+                self.ha_lost = time.monotonic()
             self.controls.detach()
             self.home.detach()
             self.alerts.detach()
@@ -1148,8 +1152,16 @@ class Bridge:
             **self.controls.header(),
             **self.home.header(),
             **self.alerts.header(),
+            # frame release 28: how long Home Assistant has been gone (its dot),
+            # and the screen's on/off times to keep for when the add-on is gone too
+            "X-Ha-Down": self.ha_down_s(),
+            "X-Sched": self.schedule.frame_header(),
             "Cache-Control": "no-store",
         }
+
+    def ha_down_s(self):
+        lost = self.ha_lost
+        return "0" if lost is None else str(int(time.monotonic() - lost))
 
     @staticmethod
     def _ms(seconds):

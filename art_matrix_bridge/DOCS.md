@@ -17,6 +17,18 @@ it. When the slot ends, each setting it still holds goes back: the mode and brig
 what they were, the screen off (or back on, for a slot that turns it off). Slots can run
 past midnight. They're kept in the add-on's own data, in Home Assistant's time zone.
 
+The frame (release 28 or newer) keeps a copy of the coming week's screen on and off times.
+If it can't reach the add-on, it still switches itself on and off at those times.
+
+## When Home Assistant is down
+The add-on tells the frame how long Home Assistant has been gone. After about 3 minutes
+without Home Assistant (or without the add-on), the frame shows a small dim dot in its top
+right corner. After 5 minutes without the add-on, it moves on from modes that need fresh
+data (trains, Status) to ones that don't: the calm scenes, Tessellate, the last weather
+it had (up to 12 hours old, marked "HA offline"), photos it kept and the last album cover
+(marked "last played"). When the add-on answers again, the dot goes and a mode you had
+pinned comes back.
+
 ## Status mode and alerts
 The Status mode (frame release 13 or newer) shows a tile for each entity you give the label
 **Art Matrix** in Home Assistant (an entity's settings > Labels). Alerts come from your
