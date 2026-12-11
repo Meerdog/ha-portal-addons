@@ -1156,6 +1156,8 @@ class Bridge:
             # and the screen's on/off times to keep for when the add-on is gone too
             "X-Ha-Down": self.ha_down_s(),
             "X-Sched": self.schedule.frame_header(),
+            # frame release 29: the modes the schedule shows, for the same reason
+            "X-Sched-Modes": self.schedule.frame_modes_header(),
             "Cache-Control": "no-store",
         }
 

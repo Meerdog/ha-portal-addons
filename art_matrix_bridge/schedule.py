@@ -182,6 +182,30 @@ def screen_events(slots, now, days=7, most=24):
     return [(t, on) for t, _kind, on in out[:most]]
 
 
+def mode_runs(slots, now, days=3, most=16):
+    """The runs of slots that show a mode, from the one running now to `days`
+    ahead, as [(start unix, end unix, mode)], by start. The frame keeps this
+    copy (frame release 29) so it still puts the mode on, and back at the
+    end, while it can't reach the add-on. Runs that have ended are left out.
+    Three days and 16 runs at most keep the header short (about 600 bytes)."""
+    found = []
+    for slot in slots:
+        if not slot.get("on", True) or not slot.get("mode"):
+            continue
+        start, end = _minutes(slot["start"]), _minutes(slot["end"])
+        for back in range(-1, days + 1):
+            day = now.date() + dt.timedelta(days=back)
+            if day.weekday() not in slot["days"]:
+                continue
+            begins = dt.datetime.combine(day, dt.time(start // 60, start % 60), now.tzinfo)
+            ends_day = day + dt.timedelta(days=1 if end <= start else 0)
+            ends = dt.datetime.combine(ends_day, dt.time(end // 60, end % 60), now.tzinfo)
+            found.append((int(begins.timestamp()), int(ends.timestamp()), slot["mode"]))
+    found.sort()
+    horizon = now.timestamp() + days * 86400
+    return [r for r in found if r[1] > now.timestamp() and r[0] <= horizon][:most]
+
+
 class Scheduler:
     def __init__(self, controls, tz_source, path="/data/schedule.json", tick_s=15):
         self.controls = controls       # controls.Controls
@@ -363,6 +387,19 @@ class Scheduler:
             LOG.warning("schedule: couldn't list screen times for the frame: %r", e)
             return "1"
         return " ".join(["1"] + [f"{t}:{1 if on else 0}" for t, on in events])
+
+    def frame_modes_header(self):
+        """X-Sched-Modes for the frame (release 29): "1" then
+        <start>:<end>:<mode> for each run of a slot that shows a mode (see
+        mode_runs). Just "1" when schedules are off or none show a mode."""
+        if not self.enabled:
+            return "1"
+        try:
+            runs = mode_runs(self.slots, self._now())
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("schedule: couldn't list mode times for the frame: %r", e)
+            return "1"
+        return " ".join(["1"] + [f"{a}:{b}:{m}" for a, b, m in runs])
 
     # ---- the page -------------------------------------------------------------------
 

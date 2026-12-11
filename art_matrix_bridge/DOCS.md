@@ -18,7 +18,11 @@ what they were, the screen off (or back on, for a slot that turns it off). Slots
 past midnight. They're kept in the add-on's own data, in Home Assistant's time zone.
 
 The frame (release 28 or newer) keeps a copy of the coming week's screen on and off times.
-If it can't reach the add-on, it still switches itself on and off at those times.
+If it can't reach the add-on, it still switches itself on and off at those times. From
+release 29 (with add-on 0.9.14) it keeps the next 3 days' scheduled modes too: a slot's mode still comes on
+at its start, and what was there comes back at its end. A mode that needs Home Assistant, like
+the train times, can't come on that way; the weather can, from what the frame kept (up to 12
+hours old).
 
 ## When Home Assistant is down
 The add-on tells the frame how long Home Assistant has been gone. After about 3 minutes

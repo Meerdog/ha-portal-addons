@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.14
+- Scheduled modes still come on when the add-on can't be reached (frame release 29). Along with
+  the screen's on and off times, the add-on now sends the frame the next 3 days' slots that show a
+  mode. If the add-on is silent when one starts (for example while Home Assistant's computer is
+  asleep), the frame puts that mode on by itself, from what it kept (weather up to 12 hours old),
+  and puts back what was there when the slot ends. Older frame releases ignore it.
+
 ## 0.9.13
 - The frame can carry on while Home Assistant or the add-on is down (frame release 28). With
   every answer, the add-on now tells the frame how long Home Assistant has been gone, if it
