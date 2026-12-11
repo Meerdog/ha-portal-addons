@@ -1,5 +1,5 @@
 name: Album Dial
-version: "0.2.1"
+version: "0.3.0"
 slug: album_dial
 description: Manage the M5 Dial's albums, sets and NFC cards from Home Assistant; the Dial syncs over Wi-Fi.
 url: https://github.com/Meerdog/ha-portal-addons
@@ -20,7 +20,11 @@ options:
   media_player: media_player.ultra
   dial_token: ""
   card_events: true
+  spotify_player: ""
+  spotify_device: ""
 schema:
   media_player: str
   dial_token: password?
   card_events: bool?
+  spotify_player: str?
+  spotify_device: str?

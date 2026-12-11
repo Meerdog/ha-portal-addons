@@ -18,7 +18,12 @@ to 150), the sets shown on the Dial (up to 12) and the cards, and fetches 240 x 
 covers from here before trying Spotify. Cards paired on the Dial, or through the phone
 app, are sent here first, so nothing paired on the Dial is lost. Once the Dial syncs
 with Home Assistant, this page holds the list: an album list sent from the phone app
-is replaced at the next check. The add-on never sends the WiiM a command.
+is replaced at the next check.
+
+The Play button on an album (on its cover, or in the album's page) starts it on the
+WiiM through SpotifyPlus in Home Assistant (`spotifyplus.player_media_play_context`).
+That is the only command the add-on ever sends; it needs SpotifyPlus set up in Home
+Assistant and the album's Spotify link.
 
 The Dial finds the add-on by itself when its Home Assistant webhook (`hook`) is set:
 it uses the same host on port 8097. To point it elsewhere, set `lib` on the Dial to
@@ -26,6 +31,11 @@ the add-on's address (`http://<host>:8097`), or `off` to stop syncing.
 
 ## Options
 - `media_player`: the WiiM's entity, for "Use what's playing now".
+- `spotify_player`: the SpotifyPlus media player the Play button uses. Blank: the first
+  `media_player.spotifyplus_…` in Home Assistant.
+- `spotify_device`: the WiiM's name in Spotify Connect (as Spotify's device list shows it).
+  Blank: the WiiM entity's name in Home Assistant, and if Spotify doesn't know that name,
+  SpotifyPlus's default device.
 - `dial_token`: a word the Dial sends with each request (`X-Dial-Token`). Set the same
   one on the Dial as `libkey`. Without it, anyone on your home network can read the
   library (album names and cards, nothing else).

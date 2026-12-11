@@ -37,6 +37,7 @@ h1 em{color:var(--accent)}
 .toolbar{display:flex;gap:8px;margin-bottom:12px}
 .search{flex:1;min-width:0;height:42px;border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:0 12px}
 .btn{height:42px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+.btn svg{width:14px;height:14px}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent}
 .btn.ghost{background:transparent}
 .btn.danger{color:#C2412D}
@@ -50,6 +51,9 @@ h1 em{color:var(--accent)}
 .cov svg{display:block;width:100%;height:100%}
 .badge{position:absolute;right:5px;bottom:5px;width:22px;height:22px;border-radius:50%;background:rgba(10,10,10,.6);display:flex;align-items:center;justify-content:center;color:#fff}
 .badge svg{width:13px;height:13px}
+.play{position:absolute;left:5px;bottom:5px;width:34px;height:34px;border-radius:50%;background:rgba(10,10,10,.62);display:flex;align-items:center;justify-content:center;color:#fff;cursor:pointer}
+.play svg{width:15px;height:15px;margin-left:2px}
+.play[aria-busy="true"]{opacity:.5}
 .alb b{font-weight:500;font-size:13px;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .alb span{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:-4px}
 .list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
@@ -132,6 +136,7 @@ nav button[aria-current="page"]{color:var(--accent)}
 
 <script>
 "use strict";
+const PLAY='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z"/></svg>';
 const NFC='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 8.5a5 5 0 0 1 0 7"/><path d="M11 6a8.5 8.5 0 0 1 0 12"/><path d="M15 3.5a12 12 0 0 1 0 17"/></svg>';
 let L={rev:0,albums:[],sets:[],cards:[],unknown:[],dial:{rev:0,at:0}};
 let tab='albums', setFilter='', query='', sheetOpen=false;
@@ -183,7 +188,7 @@ function albumsView(){
   const list=L.albums.filter(a=>(!fs||fs.albums.includes(a.id))&&(!q||(a.title+' '+a.artist).toLowerCase().includes(q)));
   return `<div class="toolbar"><input class="search" id="q" type="search" placeholder="Search ${L.albums.length} albums" value="${esc(query)}" aria-label="Search albums"><button class="btn primary" id="addBtn">+ Add</button></div>
   ${L.sets.length?`<div class="chips" role="group" aria-label="Filter by set"><button class="chip" data-f="" aria-pressed="${!fs}">All</button>${L.sets.map(s=>`<button class="chip" data-f="${s.id}" aria-pressed="${setFilter===s.id}">${esc(s.name)}</button>`).join('')}</div>`:''}
-  ${list.length?`<div class="grid">${list.map(a=>`<button class="alb" data-a="${a.id}"><span class="cov">${cover(a)}${cardFor(a.id)?`<span class="badge" title="Has a card">${NFC}</span>`:''}</span><b>${esc(a.title)}</b><span>${esc(a.artist)}${a.uri?'':' · no link'}</span></button>`).join('')}</div>`
+  ${list.length?`<div class="grid">${list.map(a=>`<button class="alb" data-a="${a.id}"><span class="cov">${cover(a)}${a.uri?`<span class="play" role="button" tabindex="0" data-play="${a.id}" aria-label="Play ${esc(a.title)} on the Ultra">${PLAY}</span>`:''}${cardFor(a.id)?`<span class="badge" title="Has a card">${NFC}</span>`:''}</span><b>${esc(a.title)}</b><span>${esc(a.artist)}${a.uri?'':' · no link'}</span></button>`).join('')}</div>`
    :`<div class="empty">${L.albums.length?'No albums match.':'No albums yet. Tap + Add, or bring in a spreadsheet below.'}</div>`}
   <div class="linkrow"><button class="btn ghost" id="impBtn">Import a CSV</button><a class="btn ghost" href="api/export.csv" download>Export CSV</a></div>
   <p class="hint">A CSV with Artist, Album, Year, Album URI and Set columns adds those albums and sets.</p>`;
@@ -205,6 +210,10 @@ function wire(){
   const q=$('q'); if(q){ q.oninput=()=>{query=q.value; const pos=q.selectionStart; render(); const n=$('q'); n.focus(); n.setSelectionRange(pos,pos);}; }
   document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{setFilter=b.dataset.f;render();});
   document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>albumSheet(b.dataset.a));
+  document.querySelectorAll('[data-play]').forEach(b=>{
+    const go=e=>{ e.stopPropagation(); e.preventDefault(); play(b.dataset.play,b); };
+    b.onclick=go; b.onkeydown=e=>{ if(e.key==='Enter'||e.key===' ') go(e); };
+  });
   document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>setSheet(b.dataset.s));
   document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{const c=L.cards[+b.dataset.c]; if(c) linkSheet(c.uid,c);});
   document.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>linkSheet(b.dataset.new,null));
@@ -232,9 +241,18 @@ function setOpts(sel){ return L.sets.length?`<div class="opts">${L.sets.map(s=>`
 function wireOpts(sel){ document.querySelectorAll('[data-ss]').forEach(b=>b.onclick=()=>{const id=b.dataset.ss;const i=sel.indexOf(id);i<0?sel.push(id):sel.splice(i,1);b.setAttribute('aria-pressed',i<0);}); }
 function busy(btn,on,label){ if(!btn) return; btn.disabled=on; if(label) btn.textContent=label; }
 
+async function play(id,btn){
+  const a=album(id); if(!a||!btn||btn.getAttribute('aria-busy')==='true') return;
+  btn.setAttribute('aria-busy','true'); if(btn.tagName==='BUTTON') btn.disabled=true;
+  toast('Starting '+a.title+'…');
+  try{ await api(`api/albums/${id}/play`,{method:'POST'}); toast('Playing '+a.title+' on the Ultra'); }
+  catch(e){ toast(e.message); }
+  finally{ btn.setAttribute('aria-busy','false'); if(btn.tagName==='BUTTON') btn.disabled=false; }
+}
+
 function albumSheet(id){
   const a=album(id); if(!a) return; const sel=setsOf(id), c=cardFor(id);
-  openSheet(`<div class="hero"><span class="cov" id="hcov">${cover(a)}</span><div style="min-width:0"><h2>${esc(a.title)}</h2><p class="sub">${esc(a.artist)}${a.year?' · '+a.year:''}</p><button class="btn ghost" id="pic" style="height:34px">Change picture</button></div></div>
+  openSheet(`<div class="hero"><span class="cov" id="hcov">${cover(a)}</span><div style="min-width:0"><h2>${esc(a.title)}</h2><p class="sub">${esc(a.artist)}${a.year?' · '+a.year:''}</p>${a.uri?`<button class="btn primary" id="hplay" style="height:34px;margin-right:6px">${PLAY} Play</button>`:''}<button class="btn ghost" id="pic" style="height:34px">Change picture</button></div></div>
    <div class="two"><div class="field"><label for="et">Album</label><input id="et" value="${esc(a.title)}"></div><div class="field"><label for="ey">Year</label><input id="ey" inputmode="numeric" value="${esc(a.year||'')}"></div></div>
    <div class="field"><label for="ea">Artist</label><input id="ea" value="${esc(a.artist)}"></div>
    <div class="field"><label for="eu">Spotify album link</label><input id="eu" value="${esc(a.uri)}" placeholder="open.spotify.com/album/…" autocomplete="off">${a.uri?'':'<p class="hint">The Dial can only play albums with a link.</p>'}</div>
@@ -242,6 +260,7 @@ function albumSheet(id){
    <div class="field"><label>Card</label>${c?`<div class="row" style="border:1px solid var(--line);border-radius:11px"><span class="t"><b>Linked</b><span class="uid">${esc(c.uid)}</span></span><button class="btn ghost" id="unlink">Unlink</button></div>`:`<p class="hint" style="margin:0">No card yet. Tap a blank card on the Dial, then link it on the Cards page.</p>`}</div>
    <div class="acts"><button class="btn danger" id="del">Remove album</button><button class="btn primary" id="save">Save</button></div>`,()=>{
     wireOpts(sel);
+    if($('hplay')) $('hplay').onclick=()=>play(id,$('hplay'));
     $('pic').onclick=()=>{ $('picFile').onchange=async()=>{ const f=$('picFile').files[0]; $('picFile').value=''; if(!f) return;
       const fd=new FormData(); fd.append('file',f);
       try{ await change(api(`api/albums/${id}/cover`,{method:'POST',body:fd}),'Picture changed'); $('hcov').innerHTML=cover(album(id)); }catch(e){} }; $('picFile').click(); };

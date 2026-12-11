@@ -8,8 +8,9 @@ Two small web servers:
 
 The library is /data/library.json and covers are /data/covers/<id>.jpg, so
 they survive add-on updates and stay out of the code repository.
-Never sends the WiiM a command; it only reads the media player's state for
-"use what's playing".
+It reads the media player's state for "use what's playing". Since 0.3.0 the
+page's Play button starts an album on the WiiM through SpotifyPlus in Home
+Assistant (spotifyplus.player_media_play_context); nothing else commands it.
 """
 import asyncio
 import json
@@ -54,7 +55,8 @@ def find_token():
 
 
 def load_options():
-    opts = {"media_player": "media_player.ultra", "dial_token": "", "card_events": True}
+    opts = {"media_player": "media_player.ultra", "dial_token": "", "card_events": True,
+            "spotify_player": "", "spotify_device": ""}
     try:
         opts.update(json.loads(OPTIONS_PATH.read_text()))
     except (OSError, ValueError):
@@ -137,6 +139,59 @@ class App:
                 await r.read()
         except (aiohttp.ClientError, TimeoutError) as e:
             LOG.warning("couldn't send the card event: %s", e)
+
+    async def ha_call(self, path, data):
+        """POST to Home Assistant's API: (status, text of the answer)."""
+        async with self.session.post(f"{SUPERVISOR}/api/{path}", json=data,
+                                     headers={"Authorization": f"Bearer {self.token}"},
+                                     timeout=aiohttp.ClientTimeout(total=40)) as r:
+            return r.status, (await r.text())[:300]
+
+    async def spotify_player(self):
+        """The SpotifyPlus media player: the option, or the first one Home Assistant has."""
+        name = (self.opts.get("spotify_player") or "").strip()
+        if name:
+            return name
+        async with self.session.get(f"{SUPERVISOR}/api/states",
+                                    headers={"Authorization": f"Bearer {self.token}"}) as r:
+            if r.status != 200:
+                raise LookupError(f"Home Assistant answered {r.status}")
+            states = await r.json()
+        found = sorted(s.get("entity_id", "") for s in states
+                       if str(s.get("entity_id", "")).startswith("media_player.spotifyplus"))
+        if not found:
+            raise LookupError("Couldn't find SpotifyPlus in Home Assistant. Set spotify_player "
+                              "in the add-on's options.")
+        return found[0]
+
+    async def play_album(self, album):
+        """Starts the album on the WiiM through SpotifyPlus. The Spotify Connect name
+        is the spotify_device option, else the WiiM entity's name in Home Assistant;
+        if Spotify doesn't know that name, SpotifyPlus's default device is used."""
+        player = await self.spotify_player()
+        device = (self.opts.get("spotify_device") or "").strip()
+        tries = [device] if device else []
+        if not device:
+            try:
+                state = await self.ha_state(self.opts.get("media_player") or "")
+                name = str((state.get("attributes") or {}).get("friendly_name") or "").strip()
+                if name:
+                    tries.append(name)
+            except (LookupError, aiohttp.ClientError, TimeoutError):
+                pass
+            tries.append("*")
+        status, text = 0, ""
+        for dev in tries:
+            status, text = await self.ha_call("services/spotifyplus/player_media_play_context",
+                                              {"entity_id": player, "context_uri": album["uri"],
+                                               "device_id": dev})
+            if status == 200:
+                LOG.info("playing %s on %s through %s", album["title"], dev, player)
+                return dev
+            LOG.warning("SpotifyPlus couldn't play on %s (%s): %s", dev, status, text)
+        if status in (400, 404) and "spotifyplus" in text.lower() and "not found" in text.lower():
+            raise LookupError("SpotifyPlus isn't set up in Home Assistant.")
+        raise LookupError("Spotify didn't start it. Check that the Ultra is on, then try again.")
 
     # ---- sidebar page --------------------------------------------------------
 
@@ -256,6 +311,23 @@ class App:
             LOG.warning("bad cover upload: %r", e)
             return refuse("That picture couldn't be read.")
         return web.json_response({"album": self.lib.album(aid), "rev": self.lib.rev})
+
+    async def api_play(self, request):
+        album = self.lib.album(request.match_info["id"])
+        if not album:
+            return refuse("No such album.", 404)
+        if not album.get("uri"):
+            return refuse("This album has no Spotify link yet.")
+        if not self.token:
+            return refuse("The add-on can't reach Home Assistant.")
+        try:
+            device = await self.play_album(album)
+        except (LookupError, aiohttp.ClientError, TimeoutError) as e:
+            return refuse(str(e) if isinstance(e, LookupError) else "Couldn't reach Home Assistant just now.")
+        aid = spotify_album_id(album["uri"])
+        spawn(self.fire_event({"id": aid, "album": album["title"], "artist": album["artist"]},
+                              "album_dial_play"))
+        return web.json_response({"ok": True, "device": device})
 
     async def api_save_set(self, request):
         body = await read_json(request)
@@ -506,6 +578,7 @@ def panel_app(app, middlewares=(ingress_only,)):
     r.add_patch("/api/albums/{id}", app.api_edit_album)
     r.add_delete("/api/albums/{id}", app.api_remove_album)
     r.add_post("/api/albums/{id}/cover", app.api_album_cover)
+    r.add_post("/api/albums/{id}/play", app.api_play)
     r.add_post("/api/sets", app.api_save_set)
     r.add_delete("/api/sets/{id}", app.api_remove_set)
     r.add_post("/api/cards", app.api_link_card)

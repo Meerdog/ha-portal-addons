@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+- A Play button on each album (on its cover, and in the album's page) starts it on the
+  WiiM through SpotifyPlus in Home Assistant. It works without the Dial and fires the same
+  `album_dial_play` event, so the Art Matrix frame shows the album sooner.
+- New options `spotify_player` (the SpotifyPlus media player; blank finds it) and
+  `spotify_device` (the WiiM's Spotify Connect name; blank tries the WiiM's name in Home
+  Assistant, then SpotifyPlus's default device).
+
 ## 0.2.1
 - A card tap's `album_dial_card` event now names the album (`album`, `artist`) for an album
   card.

@@ -326,3 +326,71 @@ async def test_dial_seed(aiohttp_client, app_obj):
     # a second seed changes nothing
     d = await (await dial.post("/dial/seed", data=seed.encode(), headers=h)).json()
     assert (d["added"], d["linked"], d["cards"]) == (0, 0, 0)
+
+
+async def test_play_through_spotifyplus(aiohttp_client, app_obj, monkeypatch):
+    """0.3.0: the Play button, against a fake Home Assistant."""
+    calls, events = [], []
+    names = {"ok": "*"}
+
+    async def ha_call(path, data):
+        calls.append((path, data))
+        return (200, "[]") if data.get("device_id") == names["ok"] else (500, "Internal Server Error")
+
+    async def ha_state(entity):
+        return {"entity_id": entity, "attributes": {"friendly_name": "Ultra"}}
+
+    class States:
+        status = 200
+        async def json(self):
+            return [{"entity_id": "media_player.ultra"},
+                    {"entity_id": "media_player.spotifyplus_nate"}]
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+
+    class Session:
+        def get(self, url, headers=None):
+            assert url.endswith("/api/states")
+            return States()
+
+    async def fire(data, event="album_dial_card"):
+        events.append((event, data))
+
+    app_obj.session, app_obj.token = Session(), "tok"
+    monkeypatch.setattr(app_obj, "ha_call", ha_call)
+    monkeypatch.setattr(app_obj, "ha_state", ha_state)
+    monkeypatch.setattr(app_obj, "fire_event", fire)
+    panel = await aiohttp_client(albumdial.panel_app(app_obj, middlewares=()))
+
+    a = app_obj.lib.add_album("Tidewater", "Ada Quill", 2024, "spotify:album:" + AID1)
+    b = app_obj.lib.add_album("No Link", "Ada Quill", 2020, "")
+    assert (await panel.post(f"/api/albums/{b['id']}/play")).status == 400
+    assert (await panel.post("/api/albums/nope/play")).status == 404
+
+    # The WiiM's HA name isn't its Spotify name: falls back to SpotifyPlus's default device.
+    r = await panel.post(f"/api/albums/{a['id']}/play")
+    assert r.status == 200 and (await r.json())["device"] == "*"
+    assert [c[1]["device_id"] for c in calls] == ["Ultra", "*"]
+    path, data = calls[0]
+    assert path == "services/spotifyplus/player_media_play_context"
+    assert data["entity_id"] == "media_player.spotifyplus_nate"
+    assert data["context_uri"] == "spotify:album:" + AID1
+    await asyncio.sleep(0)
+    assert events == [("album_dial_play", {"id": AID1, "album": "Tidewater", "artist": "Ada Quill"})]
+
+    # Options win: the named player and device, one call.
+    calls.clear()
+    names["ok"] = "WiiM Ultra"
+    app_obj.opts.update(spotify_player="media_player.spotifyplus_other", spotify_device="WiiM Ultra")
+    r = await panel.post(f"/api/albums/{a['id']}/play")
+    assert r.status == 200
+    assert calls == [("services/spotifyplus/player_media_play_context",
+                      {"entity_id": "media_player.spotifyplus_other",
+                       "context_uri": "spotify:album:" + AID1, "device_id": "WiiM Ultra"})]
+
+    # Spotify refuses: a plain error on the page.
+    names["ok"] = "nothing"
+    r = await panel.post(f"/api/albums/{a['id']}/play")
+    assert r.status == 400 and "Ultra is on" in (await r.json())["error"]
