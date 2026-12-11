@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.16
+- Lyrics keep in step when the WiiM's own entity gives the wrong song length or position. It was
+  seen giving a new song the last song's length, with a position stuck at that length's end, for
+  the whole song, so the song seemed over as soon as it began and the frame stopped following the
+  lyrics. The add-on now also reads a second media player for the same WiiM (its DLNA entity,
+  found by its name, or the new `position_player` option) and uses its length and position while
+  it names the same song.
+- Without a second player, a new song's length that is still the last song's isn't used until
+  Home Assistant gives another, and a position at that old length's end is counted from the
+  song's start instead, so the lyrics start with the song.
+- A new song held back while its cover settles is counted from when it was first seen, not from
+  when it went out, so its lyrics no longer start that many seconds late.
+- When a song still plays on past its length after the 5 quick looks at the WiiM, the add-on
+  keeps asking Home Assistant to look again, after 30 s, 60 s and then every 2 minutes, and
+  takes a corrected length or position as soon as it comes. A changed length now reaches the
+  frame straight away.
+
+## 0.9.15
+- A tidier Art Matrix sidebar page. The Now showing card shows just the song, with the lyrics and
+  artist photo lookups folded under it behind "Lyrics and artist photo lookups". Auto-updates shows
+  one line on what the newest release brought, with every recent release's notes behind "Recent
+  releases". Nothing is gone: click either to open it, and the page remembers which you leave open.
+  A warning that the WiiM isn't reporting the song's position still shows without opening anything.
+
 ## 0.9.14
 - Scheduled modes still come on when the add-on can't be reached (frame release 29). Along with
   the screen's on and off times, the add-on now sends the frame the next 3 days' slots that show a

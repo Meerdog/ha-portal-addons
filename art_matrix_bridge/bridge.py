@@ -137,6 +137,10 @@ KEEP_IN_STEP_S = 30   # how often a playing song's place is looked at again
 # Give up waiting for a slow cover after this and send the state without it.
 ART_TIMEOUT_S = 4.0
 KEEP_COVER_STATES = ("playing", "paused", "buffering")   # music not stopped: a missing picture is a blip
+# 0.9.16: once a song looks over with no next song, Home Assistant is asked to
+# look at the WiiM 5 times, 6 s apart; after that it keeps asking, further apart
+# each time (seconds), for as long as the same song plays on past its length.
+LATE_LOOKS = (30, 60, 120)
 # Switching albums (the M5 Dial, a new queue) can flash the old album and the
 # one the WiiM last had before the new one arrives. While music was playing in
 # the last minute, a new cover waits until it has been the same, and playing,
@@ -392,6 +396,16 @@ class Bridge:
         # still playing past it (seen after a song is moved to the WiiM midway):
         # (title, artist, length). Not passed on, so the frame keeps the lyrics.
         self.bad_duration = None
+        # 0.9.16: a second media player for the same WiiM (its DLNA one, say) whose
+        # song length and position are used while it names the same song. The
+        # WiiM's own entity was seen keeping the last song's length and its end
+        # position for a whole song.
+        self.alt_entity = None
+        self.alt = None           # that player's latest state
+        # 0.9.16: (title, artist, length) when the length given for a new song is
+        # still the last song's; not used until Home Assistant gives another
+        self.carried_len = None
+        self.hold_wait = 0.0      # how long the last new song was held for its cover (s)
         # seconds to take off Home Assistant's position: at a change of song the
         # WiiM can carry on counting from the last song's place (see new_song_position)
         self.pos_offset = None
@@ -507,6 +521,16 @@ class Bridge:
                         if data.get("id") == 1 and data.get("type") == "result":
                             states = data.get("result") or []
                             found = False
+                            self.alt_entity = self.pick_alt_player(entity, states)
+                            if self.alt_entity:
+                                await ws.send_json({"id": 3, "type": "subscribe_trigger",
+                                                    "trigger": {"platform": "state",
+                                                                "entity_id": self.alt_entity}})
+                                LOG.info("song length and position also from %s while it names the "
+                                         "same song", self.alt_entity)
+                                for st in states:
+                                    if st.get("entity_id") == self.alt_entity:
+                                        self.alt = st
                             for st in states:
                                 if st.get("entity_id") == entity:
                                     found = True
@@ -533,6 +557,11 @@ class Bridge:
                                         .get("trigger") or {}).get("to_state")
                             if to_state:
                                 self.on_state(to_state)
+                        elif data.get("type") == "event" and data.get("id") == 3:
+                            to_state = (((data.get("event") or {}).get("variables") or {})
+                                        .get("trigger") or {}).get("to_state")
+                            if to_state:
+                                self.on_alt_state(to_state)
             except Exception as e:  # noqa: BLE001
                 LOG.warning("Home Assistant connection lost (%s), retrying", e)
             else:
@@ -551,6 +580,61 @@ class Bridge:
         from controls import QUIET
         if entity == QUIET:
             self.alerts.set_quiet(state == "on")
+
+    @staticmethod
+    def pick_alt_player(entity, states):
+        """The second media player to take the song's length and position from:
+        the position_player option, or else another media player with the same
+        name as the WiiM's (the WiiM's DLNA entity is named after it too). None
+        when there is none, or the option is "none"."""
+        want = str(OPT.get("position_player") or "").strip()
+        if want.lower() == "none":
+            return None
+        players = {st.get("entity_id"): st for st in states
+                   if str(st.get("entity_id", "")).startswith("media_player.")}
+        if want:
+            if want in players and want != entity:
+                return want
+            LOG.warning("position_player %s isn't a media player in Home Assistant", want)
+            return None
+        main = players.get(entity)
+        name = ((main or {}).get("attributes") or {}).get("friendly_name")
+        if not name:
+            return None
+        same = sorted(e for e, st in players.items()
+                      if e != entity and (st.get("attributes") or {}).get("friendly_name") == name)
+        return same[0] if same else None
+
+    def alt_figures(self, attrs, state):
+        """attrs with the second player's length and position in place of the
+        WiiM entity's, when that player is playing (or paused) the same song and
+        gives both. Returns (attrs, True when they were used)."""
+        alt = self.alt
+        if not alt or state not in ("playing", "paused"):
+            return attrs, False
+        a = alt.get("attributes") or {}
+        if alt.get("state") != state or not a.get("media_duration") or a.get("media_position") is None:
+            return attrs, False
+        if (ascii_fold(a.get("media_title")) != ascii_fold(attrs.get("media_title"))
+                or not ascii_fold(attrs.get("media_title"))):
+            return attrs, False
+        artist = ascii_fold(attrs.get("media_artist") or attrs.get("media_album_artist"))
+        alt_artist = ascii_fold(a.get("media_artist") or a.get("media_album_artist"))
+        if artist and alt_artist and artist != alt_artist:
+            return attrs, False
+        merged = dict(attrs)
+        for k in ("media_duration", "media_position", "media_position_updated_at"):
+            merged[k] = a.get(k)
+        return merged, True
+
+    def on_alt_state(self, st):
+        """The second player moved on: if it is the song on show, its figures
+        go to the frame (through the WiiM entity's last state)."""
+        self.alt = st
+        last = getattr(self, "last_state", None)
+        # a cover waiting out a switch goes out on its own timer, with these figures
+        if last is not None and self.pending is None and self.held is None:
+            self.on_state(last)
 
     def on_state(self, st):
         self.timings["ha_event"] = time.monotonic()
@@ -677,6 +761,7 @@ class Bridge:
         waited = now - self.held[1]
         if waited >= settle and (state == "playing" or waited >= settle * HOLD_MAX_FACTOR):
             self.held = None
+            self.hold_wait = waited   # 0.9.16: the song began this long before it goes out
             return False
         due = settle if state == "playing" else settle * HOLD_MAX_FACTOR
         if self.release_task is None or self.release_task.done():
@@ -743,10 +828,13 @@ class Bridge:
             picture = self.picture
         if self._hold_for_switch(st, key, new["state"]):
             return
+        hold_wait, self.hold_wait = self.hold_wait, 0.0
         self.picture, self.last_state = picture, st
         was_playing = self.state.get("state") == "playing"
         old_raw, old_dur = self._raw_position(), self.duration
-        moved = self.note_position(attrs, new["state"])
+        # 0.9.16: the second player's length and position, when it names this song
+        attrs, trusted = self.alt_figures(attrs, new["state"])
+        moved = self.note_position(attrs, new["state"], trusted)
         # the artist counts too: at a change of song the WiiM can name the new
         # title a moment before the new artist, and the lyrics are looked up by both
         same = all(self.state.get(k) == new[k] for k in ("state", "key", "title", "artist"))
@@ -755,6 +843,7 @@ class Bridge:
                 await self.nudge()   # a seek: the frame's lyrics need the new place
             if self.duration and old_dur and abs(self.duration - old_dur) > 2:
                 self.second_look("the song's length changed")
+                await self.nudge()   # 0.9.16: the frame's song bar and end need the new length
             return
         # the artist's photo carries on through their next song; lyrics are per song
         new["artist_key"] = self.state.get("artist_key", "") if new["artist"] == self.state.get("artist") else ""
@@ -764,8 +853,14 @@ class Bridge:
         hint = self.duration
         if not same_song:
             ran_on = was_playing and new["state"] == "playing"
-            self.new_song_position(ran_on, old_raw, old_dur)
-            if ran_on and hint and old_dur and abs(hint - old_dur) < 1:
+            if trusted:
+                # the second player's own figures for this song: nothing carried over
+                self.pos_offset, self.jump_pending, self.old_clock = None, None, None
+                self.carried_len = None
+                self.song_since = time.time()
+            else:
+                self.new_song_position(ran_on, old_raw, old_dur, hold_wait, new)
+            if not trusted and hint and old_dur and abs(hint - old_dur) < 1:
                 # still the last song's length, most likely (the WiiM tells the
                 # new one a little later): no hint, or the lyrics could be
                 # picked for the wrong version of the song
@@ -821,7 +916,7 @@ class Bridge:
         jpeg = await loop.run_in_executor(None, make_cover, raw)
         self.cache.put(key, jpeg)
 
-    def new_song_position(self, ran_on, old_raw=None, old_dur=None):
+    def new_song_position(self, ran_on, old_raw=None, old_dur=None, hold_wait=0.0, new=None):
         """A new song. When one song ran straight into the next and the WiiM's
         figure simply carries on from where the last song had got to, that is
         the last song's count, not this one's: count this song from now
@@ -833,30 +928,58 @@ class Bridge:
         Home Assistant only hears of the new song at its next look at the WiiM,
         a few seconds after the song began, so "from now" would leave the lyrics
         that much late. When the last song had run to its end, the new one began
-        when it did, so it is counted from there instead."""
+        when it did, so it is counted from there instead.
+
+        0.9.16: a song held back for its cover (hold_wait seconds) began that
+        long before it went out, so it is counted from there. And the WiiM can
+        give the new song the last song's length, with a position at or past
+        that length's end, for a whole song: that length isn't used (see
+        song_length) and the song is counted from its start, whether or not
+        the music ran straight on."""
         self.pos_offset, self.jump_pending = None, None
         self.song_since = time.time()
         self.old_clock = (old_raw, time.time(), old_dur) if ran_on and old_raw is not None else None
+        self.carried_len = None
         pos = self._raw_position()
-        if (ran_on and pos is not None and old_raw is not None and pos > 8
-                and abs(pos - old_raw) < 4):
-            since = 0.0
-            if old_dur and old_dur - 3 <= old_raw <= old_dur + 15:
+        follows = (ran_on and pos is not None and old_raw is not None and pos > 8
+                   and abs(pos - old_raw) < 4)
+        # the last song's length again, with a position that is the last song's
+        # too (at or past that length's end, or its count running on): two songs
+        # of the same length that each start at 0 aren't taken for this
+        same_len = bool(self.duration and old_dur and abs(self.duration - old_dur) < 1.5)
+        at_old_end = same_len and pos is not None and pos > 8 and pos >= old_dur - 4
+        carried = same_len and (at_old_end or follows)
+        if carried and new is not None:
+            self.carried_len = (new.get("title"), new.get("artist"), self.duration)
+            LOG.info("new song but the WiiM still gives the last song's length (%.0f s): "
+                     "not using it until Home Assistant gives another", self.duration)
+        if follows or at_old_end:
+            since = hold_wait
+            if follows and old_dur and old_dur - 3 <= old_raw <= old_dur + 15:
                 # the last song ran out (old_raw - old_dur) seconds ago
                 since = max(0.0, old_raw - old_dur)
             self.pos_offset = pos - since
             LOG.info("new song but the WiiM carries on the last song's %.0f s: counting from %.1f s",
                      pos, since)
 
-    def note_position(self, attrs, state):
-        """Keep where the song is. True when it jumped (a seek), not just ran on."""
+    def note_position(self, attrs, state, trusted=False):
+        """Keep where the song is. True when it jumped (a seek), not just ran on.
+        trusted: the figures are the second player's (0.9.16), taken as they are."""
         try:
             self.duration = float(attrs["media_duration"]) if attrs.get("media_duration") else None
         except (TypeError, ValueError):
             self.duration = None
-        if self.bad_duration and (self.bad_duration[:2] != (self.state.get("title"), self.state.get("artist"))
+        if self.bad_duration and (trusted
+                                  or self.bad_duration[:2] != (self.state.get("title"), self.state.get("artist"))
                                   or self.duration is None or abs(self.duration - self.bad_duration[2]) > 1):
             self.bad_duration = None
+        if self.carried_len and (trusted
+                                 or self.carried_len[:2] != (self.state.get("title"), self.state.get("artist"))
+                                 or self.duration is None or abs(self.duration - self.carried_len[2]) > 1):
+            if self.duration and self.carried_len[:2] == (self.state.get("title"), self.state.get("artist")):
+                LOG.info("%s: Home Assistant now gives its own length, %.0f s",
+                         self.state.get("title"), self.duration)
+            self.carried_len = None
         pos, at = attrs.get("media_position"), attrs.get("media_position_updated_at")
         # 0.9.11: unclamped, so a song running past its (wrong) length isn't taken
         # for a jump back to its end each time the WiiM gives a fresh figure
@@ -873,7 +996,12 @@ class Bridge:
             self.old_clock = None
         raw = self._raw_position()
         note = ""
-        if raw is None or old is None:
+        if trusted and raw is not None and old is not None:
+            # 0.9.16: the second player's figure is this song's own: take it as it is
+            if self.pos_offset is not None or self.jump_pending is not None:
+                note = "second player's figure"
+            self.pos_offset, self.jump_pending, self.old_clock = None, None, None
+        elif raw is None or old is None:
             self.pos_offset, self.jump_pending = None, None
         elif self._old_count(raw):
             # still (or again) the last song's count carrying on, perhaps stalled or
@@ -931,7 +1059,7 @@ class Bridge:
             async with self.session.post(
                     f"{SUPERVISOR}/api/services/homeassistant/update_entity",
                     headers={"Authorization": f"Bearer {TOKEN}"},
-                    json={"entity_id": OPT["media_player"]},
+                    json={"entity_id": [OPT["media_player"]] + ([self.alt_entity] if self.alt_entity else [])},
                     timeout=aiohttp.ClientTimeout(total=10)) as resp:
                 if resp.status < 300:
                     return True
@@ -954,15 +1082,19 @@ class Bridge:
         """Look again at which version of the lyrics fits, now that the song's
         length is its own."""
         args = self.extras_args
-        if (args is None or not self.duration or self.state.get("state") != "playing"
+        if (args is None or not self.song_length() or self.state.get("state") != "playing"
                 or (args[0], args[1]) != (self.state.get("artist"), self.state.get("title"))):
             return
         LOG.debug("lyrics second look (%s)", why)
-        spawn(self.find_extras(*args, self.duration, settled=True))
+        spawn(self.find_extras(*args, self.song_length(), settled=True))
 
     def song_length(self):
         """The song's length in seconds, or None when unknown or not to be trusted."""
-        return None if self.bad_duration else self.duration
+        if self.bad_duration:
+            return None
+        if self.carried_len and self.carried_len[:2] == (self.state.get("title"), self.state.get("artist")):
+            return None   # 0.9.16: still the last song's length
+        return self.duration
 
     def past_end(self):
         """Seconds the playing song has run past its own length (0 if not)."""
@@ -992,17 +1124,18 @@ class Bridge:
         """A song that runs out with no word of the next one means Home Assistant
         missed the change (the frame would sit on the last lines of the lyrics):
         ask it to look at the WiiM again, 4 s past the end and then every 6 s,
-        up to 5 times a song."""
-        asked, song, first_ask = 0, None, None
+        up to 5 times a song; then (0.9.16) after 30 s, 60 s and every 2 minutes
+        while the same song plays on past its length."""
+        asked, song, first_ask, late_at = 0, None, None, None
         while True:
             await asyncio.sleep(2)
             try:
                 now_song = (self.state.get("title"), self.state.get("artist"))
                 if now_song != song:
-                    asked, song, first_ask = 0, now_song, None
+                    asked, song, first_ask, late_at = 0, now_song, None, None
                 over = self.past_end()
                 if over == 0:
-                    asked, first_ask = 0, None
+                    asked, first_ask, late_at = 0, None, None
                 # 0.9.11: two looks made and a figure from after the first one
                 # still has this song past its end: the length is what's wrong
                 if (asked >= 2 and over >= 4 + 6 * asked - 2 and first_ask and self.position
@@ -1015,6 +1148,17 @@ class Bridge:
                     LOG.info("%s - %s ran out %.0f s ago with no next song: asking Home Assistant "
                              "to look at the WiiM again (%d of 5)", song[1], song[0], over, asked)
                     await self.refresh_wiim("a song ran out")
+                    if asked == 5:
+                        late_at = time.time() + LATE_LOOKS[0]
+                elif asked >= 5 and late_at is not None and time.time() >= late_at and over < 3600:
+                    # 0.9.16: it still plays on with no word of a next song or a new
+                    # length: keep asking, further apart, so a late answer is heard
+                    late = asked - 5
+                    asked += 1
+                    LOG.info("%s - %s still %.0f s past its length: asking Home Assistant to look "
+                             "at the WiiM again (late look %d)", song[1], song[0], over, late + 1)
+                    await self.refresh_wiim("a song ran out")
+                    late_at = time.time() + LATE_LOOKS[min(late + 1, len(LATE_LOOKS) - 1)]
             except Exception as e:  # noqa: BLE001
                 LOG.warning("song end watch: %s", e)
 
@@ -1760,6 +1904,11 @@ ul{margin:0 0 10px;padding-left:18px}
 .now{display:flex;gap:14px;align-items:flex-start}
 .now img{flex:none;width:160px;height:160px;image-rendering:pixelated;background:#000;border-radius:6px}
 .now p{margin:0}
+.now #meta{margin:0 0 6px}
+details.log{margin:8px 0 10px;font-size:14px}
+details.log summary{cursor:pointer;color:var(--muted);width:max-content;max-width:100%}
+details.log summary:hover{color:var(--fg)}
+details.log ul{margin:8px 0 0}details.log li{margin:0 0 6px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0 0 10px}
 dt{color:var(--muted)}dd{margin:0;min-width:0;overflow-wrap:anywhere}
 #thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px}
@@ -1818,7 +1967,8 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
 <div class=grid>
 <section>
   <h2>Now showing</h2>
-  <div class=now><img id=art alt=""><p id=meta class=muted>nothing yet</p></div>
+  <div class=now><img id=art alt=""><div><p id=meta>nothing yet</p><p id=xwarn class=bad hidden></p></div></div>
+  <details class=log id=xdet hidden><summary>Lyrics and artist photo lookups</summary><ul id=xlog class=muted></ul></details>
 </section>
 <section>
   <h2>Versions</h2>
@@ -1838,7 +1988,8 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <hr>
   <h2>Auto-updates</h2>
   <p id=auto class=muted>Off.</p>
-  <ul id=ahist class=muted></ul>
+  <p id=anew class=muted hidden></p>
+  <details class=log id=adet hidden><summary id=asum>Recent releases</summary><ul id=ahist class=muted></ul></details>
   <button id=acheck class=quiet style="display:none">Check now</button>
 </section>
 </div>
@@ -1995,21 +2146,36 @@ async function refresh(){
     else{$('auto').textContent=a.result+(a.ok&&a.source?` Read from ${a.source.split('/')[2]}.`:'')+(a.checked_ago_s===null?'':` Checked ${ago(a.checked_ago_s)}, every ${a.minutes} min.`);
       $('auto').className=a.ok===false?'bad':'muted';}
     $('acheck').style.display=a.enabled?'':'none';
-    const hist=a.history.map(h=>`<li>Release ${h.release}, installed ${ago(h.ago_s)}${h.notes?': '+esc(h.notes):''}</li>`).join('');
+    // release notes fold away: one line for the newest, the rest behind a toggle
+    const hs=a.history||[],cut=t=>(t||'').replace(/^Release \\d+:\\s*/,'');
+    const hist=hs.map(h=>{const t=cut(h.notes);
+      return `<li>Release ${h.release}, installed ${ago(h.ago_s)}${t?': '+esc(t)+(h.notes.length>=300?'…':''):''}</li>`;}).join('');
     if($('ahist').innerHTML!==hist)$('ahist').innerHTML=hist;
+    let first=hs.length?cut(hs[0].notes).split(/(?<=[.!?])\\s/)[0]:'';
+    if(first.length>160)first=first.slice(0,first.lastIndexOf(' ',157))+'…';
+    $('anew').textContent=first?`New in release ${hs[0].release}: ${first[0].toUpperCase()+first.slice(1)}`:'';
+    $('anew').hidden=!first;
+    $('asum').textContent=`Recent releases (${hs.length})`;
+    $('adet').hidden=!hs.length;
     const c=s.controls;
     if(c.error){$('ctl').textContent=c.error+'. The README shows how to make them by hand.';$('ctl').className='bad';}
     else if(c.ready){$('ctl').textContent='Ready: Art Matrix mode, brightness, auto dim, screen and MBTA stop are in Settings > Devices & services > Helpers.'
       +(s.frame?'':' Waiting for the frame to check in.');$('ctl').className='muted';}
     else{$('ctl').textContent=s.ha;$('ctl').className=/refused|no Home Assistant token|isn't in/.test(s.ha)?'bad':'muted';}
     const n=s.now;
-    const x=s.extras||{},bits=[];
-    if(x.artist_photos)bits.push('Artist photo: '+(x.artist_photo_last||'none looked up yet'));
-    if(x.lyrics)bits.push('Lyrics: '+(x.lyrics_last||'none looked up yet'));
-    if(x.lyrics&&s.now&&s.now.key!=='none'&&s.now.position_s==null)bits.push("The WiiM isn't reporting where the song is, so the frame can't show lyrics");
-    if((x.lyrics_recent||[]).length>1)bits.push('Last lyrics lookups: '+x.lyrics_recent.join('; '));
-    $('meta').textContent=s.entity_problem||((n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`)
-      +(bits.length?'. '+bits.join('. ')+'.':''));
+    // the song stays in view; the lookup log folds away under it
+    const x=s.extras||{},log=[];
+    if(x.artist_photos)log.push('Artist photo: '+(x.artist_photo_last||'none looked up yet'));
+    if(x.lyrics){const r=x.lyrics_recent||[];
+      if(r.length)r.forEach(l=>{const m=/^(\\d\\d:\\d\\d) (.*)$/.exec(l);log.push(m?`${m[1]} lyrics: ${m[2]}`:'Lyrics: '+l);});
+      else log.push('Lyrics: '+(x.lyrics_last||'none looked up yet'));}
+    const lg=log.map(l=>`<li>${esc(l)}</li>`).join('');
+    if($('xlog').innerHTML!==lg)$('xlog').innerHTML=lg;
+    $('xdet').hidden=!log.length;
+    const warn=x.lyrics&&n&&n.key!=='none'&&n.position_s==null;
+    $('xwarn').textContent=warn?"The WiiM isn't reporting where the song is, so the frame can't show lyrics.":'';
+    $('xwarn').hidden=!warn;
+    $('meta').textContent=s.entity_problem||(n.key==='none'?'nothing playing':`${n.artist} - ${n.title} (${n.state})`);
     if(n.key!=='none')$('art').src='art/'+n.key+'.jpg';else $('art').removeAttribute('src');
   }catch(e){}
 }
@@ -2025,6 +2191,9 @@ $('f').onsubmit=async e=>{
   }catch(err){$('msg').textContent='Upload failed: '+err;$('msg').className='bad';}
   refresh();
 };
+for(const id of ['xdet','adet']){const d=$(id);  // remember which logs are open
+  try{d.open=localStorage.getItem('am_'+id)==='1';}catch(e){}
+  d.ontoggle=()=>{try{localStorage.setItem('am_'+id,d.open?'1':'0');}catch(e){}};}
 $('acheck').onclick=async()=>{$('acheck').disabled=true;
   try{await fetch('autoupdate/check',{method:'POST'});}catch(e){}
   $('acheck').disabled=false;refresh();};

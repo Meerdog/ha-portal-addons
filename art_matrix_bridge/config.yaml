@@ -1,5 +1,5 @@
 name: Art Matrix Bridge
-version: "0.9.14"
+version: "0.9.16"
 slug: art_matrix_bridge
 description: Sends the WiiM's album art to the Pimoroni Art Matrix as a 128x128 image, the moment it changes.
 arch: [amd64, aarch64]
@@ -54,6 +54,7 @@ options:
   lyrics: true
 schema:
   media_player: str
+  position_player: str?
   art_size: int(32,256)
   jpeg_quality: int(50,100)
   sharpen: int(0,200)

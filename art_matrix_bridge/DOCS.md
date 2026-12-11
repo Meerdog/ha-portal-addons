@@ -54,6 +54,7 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 
 ## Options
 - `media_player`: the WiiM's entity.
+- `position_player` (optional): a second media player for the same WiiM, such as its DLNA entity, whose song length and position the add-on uses while it names the same song. Left empty, the add-on picks another media player with the same name as the WiiM's, if there is one. Set it to `none` to use only the WiiM's entity.
 - `frame_token`: must match the token in the frame's settings.
 - `mbta_api_key`: optional; the add-on stays under the MBTA's 20 calls a minute without one.
 - `weather_entity`, `weather_alerts`, `weather_map`: the Weather mode.
