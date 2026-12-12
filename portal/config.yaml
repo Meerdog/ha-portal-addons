@@ -1,7 +1,7 @@
 name: Home Portal
-version: "0.6.0"
+version: "0.7.0"
 slug: home_portal
-description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts.
+description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts, and keeps a BookStack wiki in step with the repo.
 url: https://github.com/Meerdog/ha-portal-addons
 arch:
   - amd64
@@ -36,6 +36,12 @@ options:
   pause_visitors_hour: 50
   notify_service: ""
   share_url: https://share.tango.trading
+  wiki_mode: preview
+  wiki_url: http://a0d7b954-bookstack
+  wiki_token_id: ""
+  wiki_token_secret: ""
+  wiki_shelf: Projects
+  wiki_max_removals: 5
 schema:
   github_repo: str
   github_token: password
@@ -50,3 +56,9 @@ schema:
   pause_visitors_hour: int(0,100000)
   notify_service: str?
   share_url: str?
+  wiki_mode: list(off|preview|live)
+  wiki_url: str
+  wiki_token_id: str?
+  wiki_token_secret: password?
+  wiki_shelf: str?
+  wiki_max_removals: int(0,1000)

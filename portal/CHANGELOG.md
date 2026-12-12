@@ -61,3 +61,16 @@
   has ended and is never moved to another page.
 - Listed public pages on the share front page use their short address when they have one.
 - Portal usage shows a link's short address under its title.
+
+## 0.7.0
+- **Wiki sync**: keeps a BookStack wiki in step with the `wiki/` folder of the content repo,
+  over the home network with an API token you make in BookStack. Books, chapters and pages
+  from Markdown, with tags, order and links between pages, on a shelf of their own.
+- Your edits in BookStack win: an edited item is left alone, and when the repo changes it too,
+  the new Wiki screen (under Portal usage) asks which version to keep. Items tagged
+  `sync = off`, and anything the sync did not make, are never touched. Removals go to the
+  recycle bin, skip pages you edited, and stop and ask above `wiki_max_removals`.
+- Starts in `preview`, which reads BookStack and lists what it would change. Each run posts a
+  `portal/wiki` commit status; alerts only when a choice waits on you or the sync stops.
+- New options: `wiki_mode`, `wiki_url`, `wiki_token_id`, `wiki_token_secret`, `wiki_shelf`,
+  `wiki_max_removals`.

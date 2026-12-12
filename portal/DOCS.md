@@ -53,6 +53,14 @@ On the separate share port (8098), and nothing else:
   screens (default `https://share.tango.trading`).
 - `notify_service` — your phone's notify service, for example `mobile_app_pixel_9_pro`
   (Developer tools → Actions, search "notify."). Empty = alerts only show in Home Assistant.
+- `wiki_mode` — the BookStack wiki sync: `off`, `preview` (default; reads the wiki and lists
+  what it would change, changes nothing) or `live`. See Wiki sync.
+- `wiki_url` — BookStack's address inside Home Assistant (default `http://a0d7b954-bookstack`,
+  the BookStack app from the Home Assistant community repository).
+- `wiki_token_id`, `wiki_token_secret` — the BookStack API token for the sync user. Hidden in the log.
+- `wiki_shelf` — the shelf the synced books go on (default `Projects`; empty = no shelf).
+- `wiki_max_removals` — the most pages one run may send to the recycle bin before it stops and
+  asks (default 5).
 
 ## Share links
 
@@ -143,6 +151,48 @@ can't read or write it.
 Whoever can open a page can also read and change what it saved, the same as opening the
 page itself.
 
+## Wiki sync
+
+The portal can keep a BookStack wiki in step with the `wiki/` folder of the content repo.
+Claude writes Markdown there; after each new commit the portal adds or updates the matching
+books, chapters and pages in BookStack, over the home network. Nothing is exposed outside.
+
+```
+wiki/<book>/book.md                  the book's name and description (optional)
+wiki/<book>/NN-<page>.md             a page; NN sets the order; the first "# " line is its name
+wiki/<book>/<chapter>/chapter.md     a chapter (optional)
+wiki/<book>/<chapter>/NN-<page>.md   a page in that chapter
+```
+
+A file can start with `---` lines holding `name:` and `tags: hardware, status=live`.
+`[[book/page]]` or `[[book/page|text]]` links to another synced page.
+
+**Your edits win.** Everything the sync makes carries the tags `source: claude-sync` and
+`sync-key`. It remembers how each item looked right after its last write; if you edit it in
+BookStack, it leaves your version alone. When the repo file changes too, the Wiki screen
+asks which version to keep (and sends an alert). The sync never touches anything it did not
+make, and never touches an item you tag `sync = off`. When a file goes from the repo, its
+page goes to BookStack's recycle bin, unless you had edited it; more than
+`wiki_max_removals` at once stops and asks. A page you delete in BookStack is not made
+again unless you press Recreate.
+
+**Setup (once):**
+1. In BookStack, sign in and change the default admin password if you have not.
+2. Settings → Roles → Create new role "Wiki sync": tick **Access system API**; under Asset
+   permissions give Shelves, Books, Chapters and Pages **Create: All**, **View: All**, and
+   **Edit** and **Delete: Own**. Save.
+3. Settings → Users → Add new user "Claude sync" with that role (any email; it never signs in).
+4. Open that user, Create Token under API Tokens, set an expiry a year out, and save. Copy
+   the token ID and secret.
+5. Update this add-on, and type them into `wiki_token_id` and `wiki_token_secret` on the
+   Configuration tab. Save and restart.
+6. Open Portal usage → Wiki sync. It runs in `preview` first and lists what it would add.
+   When that looks right, set `wiki_mode` to `live`.
+
+The Wiki screen shows the last run, choices that wait on you, and a Run now button. Each run
+also posts a `portal/wiki` status on the content repo's commit. If BookStack runs with SSL
+on, set `wiki_url` to its https address with a certificate that matches it.
+
 ## Safety
 
 Every page is served with a security policy that runs it in a sealed-off origin and only
@@ -151,4 +201,5 @@ lets it load from the portal and from outside sites it declares in `report-sites
 network alone, anyone on your Wi-Fi can open any page. A share link is open to anyone
 who has the link until it expires or is revoked, and is never indexed; a public page is the
 same with no end date, and is listed only if you ask. The Portal usage page is reachable only
-through Home Assistant.
+through Home Assistant. The wiki token stays in the add-on options and is never logged; the
+sync user can only edit and delete what it made itself.

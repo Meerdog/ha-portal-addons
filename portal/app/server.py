@@ -56,6 +56,7 @@ import portalcore as pc  # noqa: E402
 import usage as usage_mod  # noqa: E402
 import links as links_mod  # noqa: E402
 import store as store_mod  # noqa: E402
+import wiki as wiki_mod  # noqa: E402
 
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/geo+json', '.geojson')
@@ -91,7 +92,16 @@ def load_settings():
         'notify_service': env('notify_service', '') or '',
         'share_url': (env('share_url', '') or '').rstrip('/'),
         'panel_path': os.environ.get('PORTAL_PANEL_PATH', ''),
+        'wiki_mode': (env('wiki_mode', 'preview') or 'preview').lower(),
+        'wiki_url': (env('wiki_url', 'http://a0d7b954-bookstack') or '').rstrip('/'),
+        'wiki_token_id': (env('wiki_token_id', '') or '').strip(),
+        'wiki_token_secret': (env('wiki_token_secret', '') or '').strip(),
+        'wiki_shelf': env('wiki_shelf', 'Projects') or '',
+        'wiki_max_removals': int(env('wiki_max_removals', 5) or 0),
     }
+
+
+SECRET_KEYS = ('token', 'webhook_secret', 'wiki_token_id', 'wiki_token_secret')
 
 
 S = load_settings()
@@ -190,6 +200,7 @@ def build_index(head):
     log(f'index: {len(pages)} pages, {len(shares)} shares at {head[:8]}' +
         (f', {len(problems) + len(share_problems)} with problems' if problems or share_problems else ''))
     threading.Thread(target=report_status, args=(head, pages, problems), daemon=True).start()
+    WIKI.start(CONTENT, head, 'new commit')
 
 
 def build_share_index():
@@ -247,18 +258,75 @@ def report_status(head, pages, problems):
         items.append((f'portal/{s}', 'success', f"live{' (hidden)' if p['hidden'] else ''}: {link}"[:138],
                       link if base else ''))
     for ctx, state, desc, url in items[:60]:
-        body = {'state': state, 'context': ctx, 'description': desc}
-        if url:
-            body['target_url'] = url
-        req = urllib.request.Request(
-            f"https://api.github.com/repos/{S['repo']}/statuses/{head}", data=json.dumps(body).encode(),
-            headers={'Authorization': f"Bearer {S['token']}", 'Accept': 'application/vnd.github+json',
-                     'User-Agent': 'home-portal'}, method='POST')
-        try:
-            urllib.request.urlopen(req, timeout=15).read()
-        except Exception as e:
-            log('status post skipped:', getattr(e, 'code', e))
+        if not post_status(head, ctx, state, desc, url):
             return
+
+
+def post_status(head, context, state, desc, url=''):
+    body = {'state': state, 'context': context, 'description': desc[:138]}
+    if url:
+        body['target_url'] = url
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{S['repo']}/statuses/{head}", data=json.dumps(body).encode(),
+        headers={'Authorization': f"Bearer {S['token']}", 'Accept': 'application/vnd.github+json',
+                 'User-Agent': 'home-portal'}, method='POST')
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        return True
+    except Exception as e:
+        log('status post skipped:', getattr(e, 'code', e))
+        return False
+
+
+def wiki_summary(rep):
+    n = {}
+    for a in rep.get('actions', []):
+        n[a['what']] = n.get(a['what'], 0) + 1
+    bits = [f'{v} {k}' for k, v in n.items()]
+    if rep.get('needs_you'):
+        bits.append(f"{len(rep['needs_you'])} need a choice")
+    if rep.get('problems'):
+        bits.append(f"{len(rep['problems'])} file problems")
+    return (rep['mode'] + ': ' + (', '.join(bits) or 'in step, nothing to change') +
+            (f" | stopped: {rep['stopped']}" if rep.get('stopped') else '') +
+            (f" | error: {rep['error']}" if rep.get('error') else ''))
+
+
+def wiki_reported(rep, old):
+    """After a wiki run: one commit status (portal/wiki), and an alert only when something new needs Nate."""
+    if rep['mode'] == 'off':
+        return
+    head = rep.get('head')
+    if head and S['token'] and re.fullmatch(r'[\w.-]+/[\w.-]+', S['repo']):
+        state = 'error' if rep.get('error') else 'failure' if (rep.get('needs_you') or rep.get('stopped')) else 'success'
+        threading.Thread(target=post_status, args=(head, 'portal/wiki', state, wiki_summary(rep)), daemon=True).start()
+    seen = {(n['why'], n['key']) for n in old.get('needs_you', [])}
+    new = [n for n in rep.get('needs_you', []) if (n['why'], n['key']) not in seen]
+    err = rep.get('error') and rep['error'] != old.get('error')
+    if not (new or err):
+        return
+    if err:
+        heading, text = 'Portal: the wiki sync stopped', rep['error']
+    else:
+        what = {'edited': 'was edited in BookStack and changed in the repo', 'missing': 'was deleted in BookStack',
+                'removals': 'would be removed with many others'}
+        first = new[0]
+        heading = 'Portal: the wiki sync needs a choice'
+        text = (f"{first['name'] or 'Several pages'} {what.get(first['why'], 'needs a choice')}" +
+                (f' (and {len(new) - 1} more)' if len(new) > 1 else '') + '. Open Portal usage, then Wiki.')
+    panel = S.get('panel_path') or ''
+    U.ha('services/persistent_notification/create',
+         {'title': heading, 'message': text + (f' [Open]({panel}/wiki)' if panel else ''),
+          'notification_id': 'home_portal_wiki'})
+    svc = (S.get('notify_service') or '').strip()
+    if svc:
+        svc = svc.split('.', 1)[1] if svc.startswith('notify.') else svc
+        data = {'url': panel + '/wiki', 'clickAction': panel + '/wiki', 'tag': 'home_portal_wiki'} if panel else {}
+        U.ha(f'services/notify/{svc}', {'title': heading, 'message': text, 'data': data})
+
+
+WIKI = wiki_mod.WikiSync(S['data_dir'], S, log, on_report=wiki_reported)
+WIKI.read_lock = LOCK
 
 
 def poller():
@@ -865,7 +933,99 @@ def usage_page(base):
         f'{"".join(body)}</table></div><h2>Recent alerts</h2><ul>{al}</ul>'
         '<p class="mut">A view is one page opened. People are counted with a hash that changes daily; '
         'no addresses are kept. Pausing works at once: the link stays the same and says the page '
-        'is taking a break. <b>Sharing</b> makes, changes and ends no-sign-in links for a page.</p>'))
+        'is taking a break. <b>Sharing</b> makes, changes and ends no-sign-in links for a page.</p>'
+        f'<h2>Wiki</h2><p><a class="btn" href="{base}/wiki">Wiki sync</a> <span class="mut">{esc(wiki_line())}</span></p>'))
+
+
+def wiki_line():
+    rep = WIKI.report or {}
+    if WIKI.mode() == 'off':
+        return 'Off.'
+    if not WIKI.ready():
+        return 'Not set up yet.'
+    if not rep:
+        return 'No run yet.'
+    return f"Last run {when(rep['at'])}. " + (f"{len(rep['needs_you'])} need a choice." if rep.get('needs_you')
+                                               else 'Error.' if rep.get('error') else 'Nothing needs you.')
+
+
+# ---------------------------------------------------------------- wiki screen
+
+WIKI_WHAT = {'would create': 'Would add', 'would update': 'Would update', 'would remove': 'Would remove',
+             'created': 'Added', 'updated': 'Updated', 'removed': 'Removed'}
+WIKI_CHOICE = {'claude': ('Use the repo version', 'go'), 'keep': ('Keep mine', ''),
+               'recreate': ('Recreate it', ''), 'allow_removals': ('Allow these removals', 'warn')}
+
+
+def wiki_button(base, action, key, label, cls=''):
+    return (f'<form method="post" action="{base}/wiki"><input type="hidden" name="action" value="{esc(action)}">'
+            f'<input type="hidden" name="key" value="{esc(key)}"><button class="{cls}">{esc(label)}</button></form>')
+
+
+def wiki_page(base):
+    rep = WIKI.report or {}
+    mode = WIKI.mode()
+    head = {'off': 'Off. Set wiki_mode to preview or live in the add-on Configuration to start.',
+            'preview': 'Preview: reads BookStack and lists what it would change, but changes nothing.',
+            'live': 'Live: keeps BookStack in step with the wiki folder of the content repo.'}[mode]
+    setup = '' if WIKI.ready() or mode == 'off' else (
+        '<div class="warnbox">Not set up yet. In BookStack, make a user for the sync and an API token for it, '
+        'then type the token ID and secret into wiki_token_id and wiki_token_secret in the add-on '
+        'Configuration. The add-on Documentation has the steps.</div>')
+    out = [f'<p><a href="{base}/">← Portal usage</a></p><h1>Wiki sync</h1>'
+           f'<p class="mut">{esc(head)} BookStack: {esc(S["wiki_url"])}'
+           + (f' · shelf "{esc(S["wiki_shelf"])}"' if S['wiki_shelf'] else '') + '</p>', setup]
+    if mode != 'off':
+        busy = WIKI.running
+        out.append('<div class="row" style="display:flex;gap:8px;align-items:center">' +
+                   ('<span class="mut">Running now; reload in a moment.</span>' if busy else
+                    wiki_button(base, 'run', '', 'Run now', 'go')) + '</div>')
+    if rep:
+        when_txt = when(rep['at']) + (f" at commit {esc(rep['head'][:8])}" if rep.get('head') else '')
+        out.append(f'<h2>Last run</h2><p>{esc(rep["mode"].title())} run, {when_txt}: '
+                   f'{esc(wiki_summary(rep).split(": ", 1)[1])}. '
+                   f'<span class="mut">{rep.get("files", 0)} pages in the repo, {rep.get("calls", 0)} calls '
+                   'to BookStack.</span></p>')
+        if rep.get('error'):
+            out.append(f'<div class="warnbox">{esc(rep["error"])}</div>')
+        if rep.get('stopped'):
+            out.append(f'<div class="warnbox">{esc(rep["stopped"])}</div>')
+        needs = rep.get('needs_you', [])
+        if needs:
+            out.append('<h2>Needs you</h2>')
+            for n in needs:
+                title = n['name'] or 'Pages to remove'
+                btns = ''.join(wiki_button(base, c, n['key'], *WIKI_CHOICE[c]) for c in n['choices'])
+                out.append(f'<div class="card"><b>{esc(title)}</b>'
+                           + (f' <span class="mut">{esc(n["path"] or n["key"])}</span>' if n['key'] else '') +
+                           f'<div class="mut">{esc(n["detail"])}</div><div class="row">{btns}</div></div>')
+            out.append('<p class="mut">Using the repo version replaces the BookStack text; the old text stays '
+                       "in the page's revisions. Keeping yours stops syncing that item until you let it sync again.</p>")
+        acts = rep.get('actions', [])
+        if acts:
+            rows = ''.join(f'<tr><td>{esc(WIKI_WHAT.get(a["what"], a["what"]))}</td><td>{esc(a["type"])}</td>'
+                           f'<td><b>{esc(a["name"])}</b><br><span class="mut">{esc(a["path"] or a["key"])}</span></td>'
+                           f'<td class="mut">{esc(a["detail"])}</td></tr>' for a in acts[:300])
+            out.append('<h2>' + ('What a live run would do' if rep['mode'] == 'preview' else 'Changes') +
+                       f'</h2><div class="wrap"><table>{rows}</table></div>')
+        notes = rep.get('notes', [])
+        if notes:
+            out.append('<h2>Notes</h2><ul>' + ''.join(f'<li><b>{esc(x["key"])}</b>: {esc(x["what"])}</li>'
+                                                     for x in notes[:100]) + '</ul>')
+        probs = rep.get('problems', [])
+        if probs:
+            out.append('<h2>File problems</h2><ul>' + ''.join(f'<li><b>{esc(x["path"])}</b>: {esc(x["what"])}</li>'
+                                                             for x in probs[:100]) + '</ul>')
+    elif mode != 'off':
+        out.append('<p class="mut">No run yet. It runs after each new commit to the content repo, or with Run now.</p>')
+    kept = WIKI.kept()
+    if kept:
+        out.append('<h2>Kept as yours</h2><div class="wrap"><table>' + ''.join(
+            f'<tr><td>{esc(k)}</td><td><div class="acts">{wiki_button(base, "resume", k, "Sync it again")}</div></td></tr>'
+            for k in kept) + '</table></div>')
+    out.append('<p class="mut">The sync only changes what it made itself. To stop it touching one page for good, '
+               'give that page the tag sync = off in BookStack.</p>')
+    return page_shell('Wiki sync', ''.join(out))
 
 
 # ---------------------------------------------------------------- sharing screen
@@ -1145,6 +1305,12 @@ class UsageHandler(Handler):
         if parts.path == '/sharing':
             return self.send(200, sharing_page(self.base(), urllib.parse.parse_qs(parts.query)),
                              headers={'Cache-Control': 'no-store'})
+        if parts.path == '/wiki':
+            return self.send(200, wiki_page(self.base()), headers={'Cache-Control': 'no-store'})
+        if parts.path == '/api/wiki':
+            return self.send(200, json.dumps({'mode': WIKI.mode(), 'ready': WIKI.ready(), 'running': WIKI.running,
+                                              'last': WIKI.report, 'kept': WIKI.kept()}, indent=1),
+                             'application/json')
         if parts.path == '/api/usage':
             rows, alerts = usage_rows()
             return self.send(200, json.dumps({'pages': rows, 'alerts': alerts}, indent=1), 'application/json')
@@ -1168,6 +1334,14 @@ class UsageHandler(Handler):
                 return self.send(200, result, headers={'Cache-Control': 'no-store'})
             return self.send(400, page_shell('Sharing', f'<p>{esc(result)}</p><p><a href="{self.base()}/">'
                                                         '← Portal usage</a></p>'))
+        if action == 'wiki':
+            act, key = form.get('action', ''), form.get('key', '')[:300]
+            if act != 'run' and not WIKI.choose(act, key):
+                return self.send(400, 'Bad request.', 'text/plain; charset=utf-8')
+            if WIKI.mode() != 'off':
+                WIKI.start(CONTENT, STATE['head'], 'run from the Wiki screen' if act == 'run' else f'you chose {act}')
+                time.sleep(0.3)
+            return self.send(303, '', headers={'Location': self.base() + '/wiki'})
         kind, key = form.get('kind', ''), form.get('key', '')
         if action not in ('pause', 'resume') or kind not in usage_mod.KINDS or not key:
             return self.send(400, 'Bad request.', 'text/plain; charset=utf-8')
@@ -1214,7 +1388,7 @@ def self_test():
 
 
 def main():
-    log('settings:', {k: ('***' if k in ('token', 'webhook_secret') and v else v) for k, v in S.items()})
+    log('settings:', {k: ('***' if k in SECRET_KEYS and v else v) for k, v in S.items()})
     if not S['repo']:
         log('No github_repo set. Open the add-on Configuration tab and fill it in.')
     log(f"portal starting on :{S['port']} for {S['repo'] or '(no repo)'} ({S['branch']}), polling every {S['poll']}s")
