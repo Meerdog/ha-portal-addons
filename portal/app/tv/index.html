@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Tango TV</title>
+<link rel="stylesheet" href="tv.css">
+<style>html,body{margin:0;background:#000;overflow:hidden}#tv{transform-origin:0 0}</style>
+</head><body><div id="tv"></div>
+<script src="tv.js"></script>
+<script>
+// Where Home Portal serves the feed (home network only). In a browser at /tv/ it is the same server;
+// on the TV it is Home Assistant's address. Change it in one place.
+var FEED_URL = localStorage.getItem('tangotv.feedUrl') ||
+  (/^https?:$/.test(location.protocol) ? '/api/tv/feed.json' : 'http://192.168.1.17:8099/api/tv/feed.json');
+TangoTV.registerTizenKeys();
+var tv = new TangoTV(document.getElementById('tv'), {
+  feedUrl: FEED_URL, pollSeconds: 20,
+  onExit: function () { try { tizen.application.getCurrentApplication().exit(); } catch (e) {} }
+});
+function fit() { var s = Math.min(innerWidth / 1920, innerHeight / 1080); document.getElementById('tv').style.transform = 'scale(' + s + ')'; }
+addEventListener('resize', fit); fit();
+document.addEventListener('keydown', function (e) { var k = TangoTV.CODES[e.keyCode]; if (k) { e.preventDefault(); tv.key(k); } });
+</script></body></html>

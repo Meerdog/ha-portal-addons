@@ -57,6 +57,7 @@ import usage as usage_mod  # noqa: E402
 import links as links_mod  # noqa: E402
 import store as store_mod  # noqa: E402
 import wiki as wiki_mod  # noqa: E402
+import tvfeed as tvfeed_mod  # noqa: E402
 
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/geo+json', '.geojson')
@@ -98,10 +99,17 @@ def load_settings():
         'wiki_token_secret': (env('wiki_token_secret', '') or '').strip(),
         'wiki_shelf': env('wiki_shelf', 'Projects') or '',
         'wiki_max_removals': int(env('wiki_max_removals', 5) or 0),
+        'tv_feed': str(env('tv_feed', True)).lower() not in ('false', '0', 'no'),
+        'tv_media_player': (env('tv_media_player', '') or '').strip(),
+        'tv_weather_entity': (env('tv_weather_entity', '') or '').strip(),
+        'tv_station': (env('tv_station', 'Stony Brook') or '').strip(),
+        'tv_mbta_api_key': (env('tv_mbta_api_key', '') or '').strip(),
+        'tv_home_entities': env('tv_home_entities', '') or '',
+        'tv_wiki_pages': int(env('tv_wiki_pages', 3) or 0),
     }
 
 
-SECRET_KEYS = ('token', 'webhook_secret', 'wiki_token_id', 'wiki_token_secret')
+SECRET_KEYS = ('token', 'webhook_secret', 'wiki_token_id', 'wiki_token_secret', 'tv_mbta_api_key')
 
 
 S = load_settings()
@@ -118,6 +126,8 @@ def log(*a):
 os.makedirs(S['data_dir'], exist_ok=True)
 U = usage_mod.Usage(S['data_dir'], S, log)
 LINKS = links_mod.Links(S['data_dir'], pc)
+TV = tvfeed_mod.TVFeed(S, log, wiki_mod.BookStack)
+TV_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tv')
 STORE = store_mod.PageStore(S['data_dir'], log)
 
 
@@ -485,6 +495,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps(STATE['problems'], indent=1), 'application/json')
         if path.startswith('/api/store/'):
             return self.store_get(path)
+        if path.startswith('/api/tv/') or path == '/tv' or path.startswith('/tv/'):
+            return self.tv_get(path)
         m = re.match(r'^/(p|r)/([^/]+)(/.*)?$', path)
         if m:
             kind, key, rest = m.group(1), m.group(2), m.group(3)
@@ -507,6 +519,38 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/favicon.ico':
             return self.send(204, b'')
         self.not_found()
+
+    def tv_get(self, path):
+        """The Frame TV feed and app. Home network only: never through the tunnel."""
+        if not S['tv_feed']:
+            return self.not_found('The TV feed is turned off in the add-on settings')
+        if not tvfeed_mod.lan_only(self.headers, self.client_address[0]):
+            return self.send(403, '<p style="font-family:system-ui;padding:2em">The TV feed only works on the '
+                                  'home network.</p>')
+        cors = {'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store'}
+        if path == '/api/tv/feed.json':
+            feed = TV.feed()
+            if feed is None:
+                return self.send(503, json.dumps({'error': 'Home Assistant did not answer'}), 'application/json', cors)
+            return self.send(200, json.dumps(feed), 'application/json', cors)
+        if path == '/api/tv/art':
+            try:
+                got = TV.art()
+            except Exception as e:
+                log('tv art failed:', repr(e))
+                got = None
+            if not got:
+                return self.send(404, b'', 'image/png', cors)
+            return self.send(200, got[0], got[1] or 'image/jpeg', cors)
+        if path == '/tv':
+            return self.send(301, '', headers={'Location': '/tv/'})
+        name = path[len('/tv/'):] or 'index.html'
+        if name not in ('index.html', 'tv.css', 'tv.js', 'icon.png'):
+            return self.not_found()
+        with open(os.path.join(TV_DIR, name), 'rb') as f:
+            body = f.read()
+        return self.send(200, body, mimetypes.guess_type(name)[0] or 'application/octet-stream',
+                         {'Cache-Control': 'no-cache'})
 
     def count(self, kind, key, title):
         if S['count_usage'] and self.command == 'GET':

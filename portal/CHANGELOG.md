@@ -81,3 +81,9 @@
   `data:` images, so PNG, JPEG, GIF and WebP files are used. A changed picture is uploaded
   again and the old upload deleted; one the page no longer uses is deleted. Problems with a
   picture (missing, wrong type, over 4 MB) show on the Wiki screen.
+
+## 0.9.0
+- **TV feed** for the Frame TV app: `/api/tv/feed.json` builds the TV's screens from Home
+  Assistant (now playing with its cover, Orange Line departures, weather and forecast, house
+  tiles, recent wiki pages) and `/tv/` serves the app for a browser. Home network only; requests
+  through the tunnel get 403. Read-only. New options `tv_*`; see TV feed in the docs.

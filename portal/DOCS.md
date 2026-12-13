@@ -25,6 +25,8 @@ Nothing on Home Assistant changes when you publish, update, unpublish or restore
 | `/r/<id>/` | A page's unlisted link; the only way into a hidden page |
 | `/lib/<name>/<version>/` | Shared engines and libraries |
 | `/api/health` | Sync state, for checking |
+| `/tv/` | The Frame TV app in a browser, to try it (home network only) |
+| `/api/tv/feed.json` | What the TV app shows, built from Home Assistant (home network only) |
 
 On the separate share port (8098), and nothing else:
 
@@ -61,6 +63,16 @@ On the separate share port (8098), and nothing else:
 - `wiki_shelf` — the shelf the synced books go on (default `Projects`; empty = no shelf).
 - `wiki_max_removals` — the most pages one run may send to the recycle bin before it stops and
   asks (default 5).
+- `tv_feed` — serve the Frame TV feed and app (default on). See TV feed.
+- `tv_media_player` — the speaker the Music screen follows. Empty = the WiiM in the office
+  (`media_player.office_ultra`, then `media_player.ultra`), else whatever is playing.
+- `tv_weather_entity` — the weather entity. Empty = the first `weather.` entity.
+- `tv_station` — the Orange Line station for the Trains screen (default `Stony Brook`; `off` hides it).
+- `tv_mbta_api_key` — optional MBTA key, for more requests per minute. Hidden in the log.
+- `tv_home_entities` — entities for the Home screen, comma separated, up to 6. Empty = heating,
+  temperature sensors and the Art Matrix alert.
+- `tv_wiki_pages` — how many recently changed wiki pages the Wiki screen shows (default 3; 0 hides it).
+  Needs the wiki token.
 
 ## Share links
 
@@ -199,6 +211,20 @@ again unless you press Recreate.
 The Wiki screen shows the last run, choices that wait on you, and a Run now button. Each run
 also posts a `portal/wiki` status on the content repo's commit. If BookStack runs with SSL
 on, set `wiki_url` to its https address with a certificate that matches it.
+
+## TV feed
+
+The Frame TV app (Tango TV) reads `http://<home-assistant-ip>:8099/api/tv/feed.json` every
+20 seconds and draws its screens: Music, Trains, Weather, Home, Wiki and Calm, plus its own
+Settings. Open `http://<home-assistant-ip>:8099/tv/` in a browser to see the same app; arrow
+keys move like the remote, Enter holds a screen, Backspace shows the screen list.
+
+The feed is built here from Home Assistant (no token to set up) and the MBTA. It only answers
+on the home network: anything that comes through the Cloudflare tunnel, or from a public
+address, gets 403. It only reads; nothing on the TV can change Home Assistant or the speakers.
+
+Installing the app on the TV is separate: turn on Developer Mode on the TV, then send
+`TangoTV.wgt` from your PC with Apps2Samsung.
 
 ## Safety
 

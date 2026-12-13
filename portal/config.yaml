@@ -1,7 +1,7 @@
 name: Home Portal
-version: "0.8.0"
+version: "0.9.0"
 slug: home_portal
-description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts, and keeps a BookStack wiki in step with the repo.
+description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts, keeps a BookStack wiki in step with the repo, and feeds the Frame TV app.
 url: https://github.com/Meerdog/ha-portal-addons
 arch:
   - amd64
@@ -42,6 +42,13 @@ options:
   wiki_token_secret: ""
   wiki_shelf: Projects
   wiki_max_removals: 5
+  tv_feed: true
+  tv_media_player: ""
+  tv_weather_entity: ""
+  tv_station: Stony Brook
+  tv_mbta_api_key: ""
+  tv_home_entities: ""
+  tv_wiki_pages: 3
 schema:
   github_repo: str
   github_token: password
@@ -62,3 +69,10 @@ schema:
   wiki_token_secret: password?
   wiki_shelf: str?
   wiki_max_removals: int(0,1000)
+  tv_feed: bool
+  tv_media_player: str?
+  tv_weather_entity: str?
+  tv_station: str?
+  tv_mbta_api_key: password?
+  tv_home_entities: str?
+  tv_wiki_pages: int(0,10)
