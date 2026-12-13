@@ -1,5 +1,5 @@
 name: Art Matrix Bridge
-version: "0.9.16"
+version: "0.9.17"
 slug: art_matrix_bridge
 description: Sends the WiiM's album art to the Pimoroni Art Matrix as a 128x128 image, the moment it changes.
 arch: [amd64, aarch64]
@@ -30,6 +30,8 @@ options:
   photo_folder: art_matrix
   photo_fit: crop
   mbta_api_key: ""
+  ships: true
+  ships_contact: ""
   cover_settle_s: 4
   weather_entity: weather.forecast_home
   weather_alerts: true
@@ -63,6 +65,8 @@ schema:
   photo_folder: str
   photo_fit: list(crop|fit)
   mbta_api_key: str?
+  ships: bool
+  ships_contact: str?
   cover_settle_s: float(0,30)?
   weather_entity: str?
   weather_alerts: bool?

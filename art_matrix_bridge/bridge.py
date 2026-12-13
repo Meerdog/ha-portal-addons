@@ -83,6 +83,7 @@ from aiohttp import web
 import tune
 from controls import Controls, HaLink, friendly, spawn
 from mbta import Mbta
+from ships import Ships
 from photos import PhotoLibrary
 from updates import PluginStore, UploadError, unpack
 from weather import Weather
@@ -99,6 +100,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
+ADDON_VERSION = "0.9.17"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -185,6 +187,8 @@ def load_options():
         "photo_folder": "art_matrix",
         "photo_fit": "crop",
         "mbta_api_key": "",
+        "ships": True,
+        "ships_contact": "",
         "cover_settle_s": 4.0,
         "weather_entity": "weather.forecast_home",
         "weather_alerts": True,
@@ -373,7 +377,7 @@ class ArtCache:
 # what the frame usually has, offered on the schedule page until it reports its own list
 USUAL_MODES = ["wiim_art", "nate_weather", "nate_mbta", "nate_photos", "nate_tessellate",
                "nate_metamorph", "nate_starmap", "nate_aquarium", "nate_zen", "nate_jungle",
-               "nate_train", "nate_station"]
+               "nate_train", "nate_station", "nate_harbor"]
 
 
 class Bridge:
@@ -446,6 +450,8 @@ class Bridge:
         self.frame_starts = []  # [{"at", "why", "first"}], newest first: the frame's restarts
         self.frame_dips = 0     # times its supply has dipped since it started
         self.mbta = Mbta(session, OPT.get("mbta_api_key") or "")
+        self.ships = Ships(session, OPT.get("ships", True) is not False, OPT.get("ships_contact") or "",
+                           ADDON_VERSION)
         self.weather = Weather(session, SUPERVISOR, TOKEN, OPT.get("weather_entity") or "",
                                OPT.get("weather_alerts", True) is not False)
         self.weather.map = RadarMap(session, self.weather, OPT.get("weather_map", True) is not False)
@@ -1612,6 +1618,27 @@ class Bridge:
                                       want_stations=request.query.get("stations") == "1")
         return web.json_response(body, headers={"Cache-Control": "no-store"})
 
+    # ---- ships (Harbor mode) -------------------------------------------------------
+
+    async def handle_ships(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        body = self.ships.answer(small=request.query.get("small", "1") != "0")
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+    async def handle_ships_lapse(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        try:
+            hours = float(request.query.get("hours", "2"))
+        except ValueError:
+            hours = 2.0
+        which = request.query.get("map", "harbor")
+        if which not in ("harbor", "inner"):
+            which = "harbor"
+        body = self.ships.lapse(hours, which, small=request.query.get("small", "0") == "1")
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
     # ---- weather ----------------------------------------------------------------
 
     async def handle_weather(self, request):
@@ -1826,6 +1853,7 @@ class Bridge:
             "photos": {"folder": OPT["photo_folder"], "count": len(listing),
                        "skipped": len(self.photos.failed), "keys": listing[:24]},
             "mbta": self.mbta.summary(),
+            "ships": self.ships.summary(),
             "weather": self.weather.summary(),
             "sky": self.sky.summary(),
             "auto": self.auto.summary(),
@@ -2021,6 +2049,9 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <h2>MBTA mode</h2>
   <p id=mbta class=muted>Not used yet. The add-on asks the MBTA for the map only while the frame shows this mode (the history log below asks for the home stop twice a minute).</p>
   <hr>
+  <h2>Harbor mode</h2>
+  <p id=ships class=muted>Starting. Ships in Boston Harbor from Open Waters AIS, asked once a minute (every 30 s while the frame shows the mode) and kept for 6 hours for the time lapse.</p>
+  <hr>
   <h2>Weather mode</h2>
   <p id=wx class=muted>Not used yet. The frame's pages read the weather entity only while this mode shows (the history log below reads it every 10 minutes).</p>
   <hr>
@@ -2129,6 +2160,9 @@ async function refresh(){
     const m=s.mbta;
     if(m.frame_asked_s_ago!==null)$('mbta').textContent=(m.status==='ok'?`${m.trains} trains, updated ${ago(m.updated_s_ago)}`:m.status)
       +`. MBTA calls in the last minute: ${m.calls_last_minute} (limit 20 without a key).`;
+    const sh=s.ships;
+    if(sh)$('ships').textContent=(sh.status==='ok'?`${sh.ships} ships in the harbor (${sh.big} big ones), updated ${ago(sh.updated_s_ago)}`:sh.status)
+      +`. Open Waters calls in the last minute: ${sh.calls_last_minute} (limit 120).`;
     const w=s.weather;
     $('wx').textContent=w.asked_ago_s===null?`Entity: ${w.entity||'not set'}. Not used yet.`:`${w.status}. Frame last asked ${ago(w.asked_ago_s)}.`;
     const h=s.home,al=s.alerts;
@@ -2377,6 +2411,8 @@ async def main():
     app.router.add_get("/photos", bridge.handle_photo_list)
     app.router.add_get("/photo/{key}.jpg", bridge.handle_photo)
     app.router.add_get("/mbta", bridge.handle_mbta)
+    app.router.add_get("/ships", bridge.handle_ships)
+    app.router.add_get("/ships/lapse", bridge.handle_ships_lapse)
     app.router.add_get("/weather", bridge.handle_weather)
     app.router.add_get("/weather/map.png", bridge.handle_weather_map)
     app.router.add_get("/sky", bridge.handle_sky)
@@ -2422,6 +2458,7 @@ async def main():
     spawn(bridge.keep_in_step())
     spawn(bridge.auto.run())
     spawn(bridge.history.run())
+    spawn(bridge.ships.run())
     spawn(bridge.schedule.run())
     await bridge.watch_home_assistant()
 

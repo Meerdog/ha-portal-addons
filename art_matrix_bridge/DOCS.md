@@ -57,6 +57,8 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 - `position_player` (optional): a second media player for the same WiiM, such as its DLNA entity, whose song length and position the add-on uses while it names the same song. Left empty, the add-on picks another media player with the same name as the WiiM's, if there is one. Set it to `none` to use only the WiiM's entity.
 - `frame_token`: must match the token in the frame's settings.
 - `mbta_api_key`: optional; the add-on stays under the MBTA's 20 calls a minute without one.
+- `ships`: on by default; ships in Boston Harbor for the Harbor mode, from Open Waters AIS (no account needed).
+- `ships_contact`: optional email or web address sent to Open Waters with each request, as it asks apps to do.
 - `weather_entity`, `weather_alerts`, `weather_map`: the Weather mode.
 - `starmap_latitude`, `starmap_longitude`: optional; Home Assistant's home location otherwise.
 - `history`, `history_stop`: the weather and train log (on, Stony Brook by default).

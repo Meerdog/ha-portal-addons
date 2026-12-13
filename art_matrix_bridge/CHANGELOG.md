@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.17
+- Ships in Boston Harbor for the frame's new Harbor mode (frame release 30). The add-on asks
+  Open Waters AIS (free, no account) for every ship in a box around the harbor once a minute,
+  every 30 s while the frame shows the mode, and keeps 6 hours of tracks in /data/ships.json for
+  the time lapse. Ships are sorted into kinds (LNG tankers, other tankers, container ships, car
+  carriers, other cargo, cruise ships, ferries, tugs, pilot and police boats, fishing, pleasure),
+  helped by where they tie up: Everett's LNG pier, the Autoport, Conley, the Cruiseport.
+- New options: `ships` (on by default) and `ships_contact`, an email or web address that goes in
+  the User-Agent Open Waters asks every app to send. The sidebar shows how many ships it sees.
+
 ## 0.9.16
 - Lyrics keep in step when the WiiM's own entity gives the wrong song length or position. It was
   seen giving a new song the last song's length, with a position stuck at that length's end, for
