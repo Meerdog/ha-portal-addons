@@ -13,6 +13,12 @@ Front matter (optional) is a block of "key: value" lines between two "---" lines
 name / title, and tags ("hardware, status=live"). [[book/page]] or [[book/page|text]]
 links to another synced page; [[book]] links to a book.
 
+Pictures: ![text](.images/name.png) in a page points at a file beside the page (a path
+relative to the page's folder that stays inside wiki/). PNG, JPEG, GIF and WebP up to 4 MB.
+BookStack strips SVG drawn into a page and data: images, so each picture is uploaded to the
+page's image gallery and the page links to the upload. A changed file is uploaded again and
+the old upload deleted. Folders starting with "." (like .images) are never read as chapters.
+
 Every synced item carries the tags source=claude-sync and sync-key=<path>. The sync keeps
 /data/wiki/map.json: per key, the BookStack id, a hash of what it last wrote, and a
 signature of the item as BookStack showed it right after that write. When the item no
@@ -42,6 +48,10 @@ RESERVED_TAGS = {'source', 'sync-key', 'sync'}
 SOURCE_TAG = {'name': 'source', 'value': 'claude-sync'}
 MAX_FILE = 512 * 1024
 MAX_DESC = 1900
+MAX_IMAGE = 4 * 1024 * 1024
+IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+               '.webp': 'image/webp'}
+IMG_RE = re.compile(r'!\[([^\]\n]{0,300})\]\(<?([^)\s<>]{1,300})>?(?:\s+"[^"\n]{0,200}")?\)')
 ORDER = {'book': 0, 'chapter': 1, 'page': 2}
 PLURAL = {'book': 'books', 'chapter': 'chapters', 'page': 'pages', 'shelf': 'shelves'}
 
@@ -147,11 +157,44 @@ def read_pages(folder, rel, parent_key, problems, items):
             continue
         meta, body = got
         name, body = title_from(meta, body, slug)
+        images = read_images(folder, body, f'{rel}/{fname}', problems)
         items.append({'key': f'{parent_key}/{slug}', 'type': 'page', 'name': name, 'parent': parent_key,
+                      'images': images,
                       'priority': int(m.group(1)) if m.group(1) else None,
                       'tags': parse_tags(meta.get('tags'), problems, f'{rel}/{fname}'),
                       'body': body or '_(empty)_', 'path': f'{rel}/{fname}'})
     return seen
+
+
+def local_ref(ref):
+    """True for a picture path in the repo, not a web address or a BookStack path."""
+    return not (ref.startswith(('/', '#')) or re.match(r'^[a-z][a-z0-9+.-]*:', ref, re.I))
+
+
+def read_images(folder, body, where, problems):
+    """{ref: {'file': path, 'sha': hash, 'mime': type}} for the pictures a page points at."""
+    out = {}
+    root = os.path.realpath(folder)
+    while os.path.basename(root) != 'wiki' and os.path.dirname(root) != root:
+        root = os.path.dirname(root)
+    for _, ref in IMG_RE.findall(body):
+        if not local_ref(ref) or ref in out:
+            continue
+        full = os.path.realpath(os.path.join(folder, urllib.parse.unquote(ref)))
+        ext = os.path.splitext(full)[1].lower()
+        if not full.startswith(root + os.sep):
+            problems.append((where, f'picture {ref} is outside wiki/; left out'))
+        elif ext not in IMAGE_TYPES:
+            problems.append((where, f'picture {ref}: BookStack takes PNG, JPEG, GIF or WebP; left out'))
+        elif not os.path.isfile(full):
+            problems.append((where, f'picture {ref} is missing; left out'))
+        elif os.path.getsize(full) > MAX_IMAGE:
+            problems.append((where, f'picture {ref} is over {MAX_IMAGE // 1048576} MB; left out'))
+        else:
+            with open(full, 'rb') as f:
+                sha = hashlib.sha256(f.read()).hexdigest()[:20]
+            out[ref] = {'file': full, 'sha': sha, 'mime': IMAGE_TYPES[ext]}
+    return out
 
 
 def read_tree(content_dir):
@@ -192,8 +235,18 @@ def read_tree(content_dir):
     return items, problems
 
 
-def render(body, ids, slugs):
-    """Turn [[key]] / [[key|text]] links into BookStack links; unknown ones stay plain text."""
+def render(body, ids, slugs, pictures=None):
+    """Turn [[key]] / [[key|text]] links into BookStack links; unknown ones stay plain text.
+    A picture in the repo becomes a link to its upload ({ref: path}); one not uploaded yet
+    shows its text in brackets."""
+    def pic(m):
+        text, ref = m.group(1), m.group(2)
+        if not local_ref(ref):
+            return m.group(0)
+        if pictures and pictures.get(ref):
+            return f'![{text}]({pictures[ref]})'
+        return f'*({text or "picture"})*'
+    body = IMG_RE.sub(pic, body)
     def sub(m):
         key, text = m.group(1).strip('/'), m.group(2)
         label = (text or key.rsplit('/', 1)[-1].replace('-', ' ')).strip()
@@ -241,13 +294,16 @@ class BookStack:
         self.last = 0.0
         self.calls = 0
 
-    def call(self, method, path, body=None, query=None):
-        """(status, json) for an API call. Raises WikiError when BookStack can't be reached."""
+    def call(self, method, path, body=None, query=None, raw=None):
+        """(status, json) for an API call. Raises WikiError when BookStack can't be reached.
+        raw = (bytes, content type) sends a body as it is, for uploads."""
         url = f'{self.url}/api/{path}' + ('?' + urllib.parse.urlencode(query) if query else '')
         data = json.dumps(body).encode() if body is not None else None
         headers = {'Authorization': self.auth, 'Accept': 'application/json', 'User-Agent': 'home-portal-wiki'}
         if data is not None:
             headers['Content-Type'] = 'application/json'
+        if raw is not None:
+            data, headers['Content-Type'] = raw
         for attempt in range(4):
             wait = self.gap - (time.time() - self.last)
             if wait > 0:
@@ -271,6 +327,18 @@ class BookStack:
             except (urllib.error.URLError, TimeoutError, OSError) as e:
                 raise WikiError(f"can't reach BookStack at {self.url} ({getattr(e, 'reason', e)})")
         return 429, {'error': {'message': 'BookStack kept asking to slow down'}}
+
+
+def multipart(fields, file_field, filename, data, mime):
+    """(body, content type) for a multipart/form-data upload."""
+    boundary = '----homeportal' + hashlib.sha1(os.urandom(16)).hexdigest()
+    out = []
+    for k, v in fields.items():
+        out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+               f'Content-Type: {mime}\r\n\r\n'.encode() + data + b'\r\n')
+    out.append(f'--{boundary}--\r\n'.encode())
+    return b''.join(out), f'multipart/form-data; boundary={boundary}'
 
 
 def api_error(code, data):
@@ -452,10 +520,61 @@ class WikiSync:
         if it['type'] == 'page':
             parent_type = 'chapter' if '/' in it['parent'] else 'book'
             p[f'{parent_type}_id'] = ctx['ids'].get((parent_type, it['parent']))
-            p['markdown'] = render(it['body'], ctx['ids'], ctx['slugs'])
+            p['markdown'] = render(it['body'], ctx['ids'], ctx['slugs'], self._pictures(ctx, it))
         if it['priority'] is not None:
             p['priority'] = it['priority']
         return p
+
+    # ---------------------------------------------------------- pictures
+
+    def _pictures(self, ctx, it):
+        """{ref: uploaded path} for the page's pictures that are uploaded and current."""
+        done = ctx['mp'].setdefault('images', {}).get(it['key'], {})
+        return {ref: done[ref]['path'] for ref, img in (it.get('images') or {}).items()
+                if ref in done and done[ref].get('sha') == img['sha']}
+
+    def _pictures_due(self, ctx, it):
+        done = ctx['mp'].setdefault('images', {}).get(it['key'], {})
+        return [ref for ref, img in (it.get('images') or {}).items()
+                if ref not in done or done[ref].get('sha') != img['sha']]
+
+    def _upload_pictures(self, ctx, it, page_id):
+        """Upload new or changed pictures into the page's gallery. Returns how many went up."""
+        store = ctx['mp'].setdefault('images', {}).setdefault(it['key'], {})
+        sent = 0
+        for ref in self._pictures_due(ctx, it):
+            img = it['images'][ref]
+            try:
+                with open(img['file'], 'rb') as f:
+                    data = f.read()
+            except OSError as e:
+                ctx['rep']['problems'].append({'path': it.get('path', it['key']), 'what': f"couldn't read {ref}: {e}"})
+                continue
+            fname = os.path.basename(img['file'])
+            name = os.path.splitext(fname)[0].replace('-', ' ').replace('_', ' ')[:180]
+            code, r = ctx['bs'].call('POST', 'image-gallery', raw=multipart(
+                {'type': 'gallery', 'uploaded_to': str(page_id), 'name': name}, 'image', fname, data, img['mime']))
+            if code not in (200, 201) or not (r.get('path') or r.get('url')):
+                ctx['rep']['problems'].append({'path': it.get('path', it['key']),
+                                               'what': f"couldn't upload {ref}: " + api_error(code, r)})
+                continue
+            path = r.get('path') or urllib.parse.urlsplit(r['url']).path
+            old = store.get(ref)
+            store[ref] = {'id': r.get('id'), 'path': path, 'sha': img['sha']}
+            if old and old.get('id') and old.get('id') != r.get('id'):
+                ctx['bs'].call('DELETE', f"image-gallery/{old['id']}")
+            sent += 1
+        return sent
+
+    def _drop_pictures(self, ctx, key, keep=()):
+        """Delete uploads a page no longer points at (all of them when the page is gone)."""
+        store = ctx['mp'].setdefault('images', {}).get(key, {})
+        for ref in [r for r in store if r not in keep]:
+            if store[ref].get('id'):
+                ctx['bs'].call('DELETE', f"image-gallery/{store[ref]['id']}")
+            del store[ref]
+        if not store:
+            ctx['mp']['images'].pop(key, None)
 
     def _act(self, ctx, it, what, detail=''):
         ctx['rep']['actions'].append({'what': what, 'type': it['type'], 'key': it['key'], 'name': it['name'],
@@ -547,7 +666,13 @@ class WikiSync:
                 ctx['pending'].add(key)
                 return
             self._store(ctx, it, r, h)
-            self._act(ctx, it, 'created')
+            sent = self._upload_pictures(ctx, it, r['id']) if kind == 'page' else 0
+            if sent:
+                payload = self._payload(ctx, it)
+                r2 = self._write(ctx, it, 'PUT', f'{PLURAL[kind]}/{r["id"]}', payload)
+                if r2 is not None:
+                    self._store(ctx, it, r2, digest(payload))
+            self._act(ctx, it, 'created', f'{sent} pictures' if sent else '')
             return
         if sync_off(remote) or choice == 'keep':
             ctx['rep']['notes'].append({'key': key, 'what': 'sync is off for it' if sync_off(remote)
@@ -565,16 +690,25 @@ class WikiSync:
                        'Your version stays until you choose.', ['claude', 'keep'])
             return
         if dry:
-            self._act(ctx, it, 'would update', 'replacing your edit' if edited else '')
+            due = len(self._pictures_due(ctx, it)) if kind == 'page' else 0
+            self._act(ctx, it, 'would update', ', '.join(x for x in (
+                'replacing your edit' if edited else '', f'{due} pictures to upload' if due else '') if x))
             return
+        sent = self._upload_pictures(ctx, it, entry['id']) if kind == 'page' else 0
+        if sent:
+            payload = self._payload(ctx, it)
+            h = digest(payload)
         r = self._write(ctx, it, 'PUT', f'{PLURAL[kind]}/{entry["id"]}', payload)
         if r is None:
             return
         self._store(ctx, it, r, h)
+        if kind == 'page':
+            self._drop_pictures(ctx, key, keep=set(it.get('images') or {}))
         if choice == 'claude':
             ctx['ch']['items'].pop(key, None)
         if not second or not any(a['key'] == key for a in ctx['rep']['actions']):
-            self._act(ctx, it, 'updated', 'your edit is in the page history' if edited else '')
+            self._act(ctx, it, 'updated', ', '.join(x for x in (
+                'your edit is in the page history' if edited else '', f'{sent} pictures' if sent else '') if x))
 
     # ---------------------------------------------------------- removals
 
@@ -618,6 +752,7 @@ class WikiSync:
             code, r = ctx['bs'].call('DELETE', f'pages/{e["id"]}')
             if code in (200, 204, 404):
                 del mp['items'][key]
+                mp.get('images', {}).pop(key, None)    # its uploads go with the page to the recycle bin
                 removed.add(key)
                 self._act(ctx, it, 'removed', 'to the recycle bin')
             else:

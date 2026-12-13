@@ -1,5 +1,5 @@
 name: Home Portal
-version: "0.7.0"
+version: "0.8.0"
 slug: home_portal
 description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts, and keeps a BookStack wiki in step with the repo.
 url: https://github.com/Meerdog/ha-portal-addons

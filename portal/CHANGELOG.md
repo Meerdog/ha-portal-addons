@@ -74,3 +74,10 @@
   `portal/wiki` commit status; alerts only when a choice waits on you or the sync stops.
 - New options: `wiki_mode`, `wiki_url`, `wiki_token_id`, `wiki_token_secret`, `wiki_shelf`,
   `wiki_max_removals`.
+
+## 0.8.0
+- **Pictures in wiki pages**: `![text](.images/name.png)` in a page uploads the file to the
+  page's BookStack image gallery and links to it. BookStack strips SVG drawn into a page and
+  `data:` images, so PNG, JPEG, GIF and WebP files are used. A changed picture is uploaded
+  again and the old upload deleted; one the page no longer uses is deleted. Problems with a
+  picture (missing, wrong type, over 4 MB) show on the Wiki screen.

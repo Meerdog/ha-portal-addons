@@ -167,6 +167,13 @@ wiki/<book>/<chapter>/NN-<page>.md   a page in that chapter
 A file can start with `---` lines holding `name:` and `tags: hardware, status=live`.
 `[[book/page]]` or `[[book/page|text]]` links to another synced page.
 
+**Pictures.** Write `![what it shows](.images/name.png)` in a page, with the file beside the
+page (here in `wiki/<book>/.images/`). PNG, JPEG, GIF or WebP, up to 4 MB. BookStack removes
+SVG drawn into a page and `data:` images, so the sync uploads each picture to the page's
+image gallery and links the page to it. A changed file is uploaded again and the old upload
+deleted. Until a picture is uploaded the page shows its text in brackets. The sync user needs
+permission to create images (Settings → Roles → Images: Create All).
+
 **Your edits win.** Everything the sync makes carries the tags `source: claude-sync` and
 `sync-key`. It remembers how each item looked right after its last write; if you edit it in
 BookStack, it leaves your version alone. When the repo file changes too, the Wiki screen
@@ -180,7 +187,7 @@ again unless you press Recreate.
 1. In BookStack, sign in and change the default admin password if you have not.
 2. Settings → Roles → Create new role "Wiki sync": tick **Access system API**; under Asset
    permissions give Shelves, Books, Chapters and Pages **Create: All**, **View: All**, and
-   **Edit** and **Delete: Own**. Save.
+   **Edit** and **Delete: Own**, and Images **Create: All** and **Delete: Own**. Save.
 3. Settings → Users → Add new user "Claude sync" with that role (any email; it never signs in).
 4. Open that user, Create Token under API Tokens, set an expiry a year out, and save. Copy
    the token ID and secret.
