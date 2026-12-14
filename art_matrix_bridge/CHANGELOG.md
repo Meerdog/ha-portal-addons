@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.24
+- Harbor mode: the add-on now keeps big ships' tracks (LNG carriers, tankers, container ships,
+  car carriers, cargo ships and cruise ships) for 2 days, other boats' for 6 hours as before.
+- New replay for frame release 36: `ships/lapse?replay=1&hours=24&boats=big&map=harbor|port`
+  plays only the stretches when those ships were moving, back to back, each step with its
+  clock time, so a day's few big ship moves fill the whole replay and the quiet hours are
+  skipped. `boats` is `big`, `tugs` (big ships and tugs) or `all`; the plain time lapse takes
+  `boats` and `map=port` too, and up to 48 hours.
+- The day in the harbor, in the `day` part of `ships`: how many boats of each kind were seen
+  today, and a ship of the day: the most unusual big ship seen today (rarer kinds and first
+  visits count most), with a short profile from its AIS messages, the add-on's own tracks
+  (when it came in and left, earlier visits) and, once a day, Open Waters' detail for it
+  (year built, builder, operator, tonnage and former names where public records have them).
+  It's kept in /data/ships.json with the tracks. The log says which facts the detail gave.
+- `ships?maps=inner` sends only the maps asked for, so the frame gets a smaller answer.
 ## 0.9.23
 - The Weather mode's porch page gets its inside temperature and humidity from the station's
   console (the indoor sensors, which the porch readings leave out), and today's sunrise and

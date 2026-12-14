@@ -7,9 +7,15 @@ against a limit of 120. Every request carries a User-Agent naming the
 add-on; Open Waters asks that it also give a way to reach whoever runs it,
 which the `ships_contact` option adds (an email address or a web address).
 
-The add-on keeps the last 6 hours of every ship's track, in memory and in
-/data/ships.json, so the frame's time lapse works as soon as it's switched
-on and survives a restart. The frame never talks to Open Waters itself.
+The add-on keeps the last 6 hours of every ship's track (2 days for the big
+ships: LNG carriers, tankers, container ships, car carriers, cargo ships and
+cruise ships), in memory and in /data/ships.json, so the frame's time lapse
+and replay work as soon as they're switched on and survive a restart. The
+frame never talks to Open Waters itself.
+
+The replay (frame release 36) plays only the times when the chosen ships
+were moving, so a day with three big ship moves plays as three short runs,
+each with its clock time, and the quiet hours between them are skipped.
 
 Positions are sent already placed on the frame's two maps (the whole harbor
 and the inner harbor), so the map geometry lives here and in the plugin's
@@ -23,6 +29,8 @@ import math
 import os
 import time
 
+import shipday
+
 LOG = logging.getLogger("art_matrix_bridge")
 
 API = "https://ais.openwaters.io/v1/vessels"
@@ -31,6 +39,7 @@ EVERY_S = 60              # asked this often all the time, for the time lapse
 WATCHED_EVERY_S = 30      # and this often while the frame shows the mode
 WATCHED_FOR_S = 90        # the frame counts as watching this long after its last ask
 KEEP_S = 6 * 3600         # track kept per ship
+KEEP_BIG_S = 48 * 3600    # and per big ship, for the replay
 GONE_S = 20 * 60          # a ship not heard from for this long leaves the live map
 BACKOFF_S = 300           # after a refusal or rate limit
 SIZE = 128
@@ -40,20 +49,25 @@ MAPS = {
     "harbor": (42.330, -70.968, 18000.0),
     "inner": (42.366, -71.035, 6500.0),
 }
+# maps the time lapse and replay can also be asked for (the live answer stays on the two above)
+LAPSE_MAPS = dict(MAPS, port=(42.350, -71.035, 3000.0))
 # what is asked for: the whole-harbor map plus room to the east for ships on their way in
 BOX = (42.20, -71.10, 42.46, -70.62)   # south, west, north, east
 
 KINDS = ["lng", "tanker", "container", "autos", "cargo", "cruise", "ferry", "tug",
          "service", "fishing", "pleasure", "other"]
 BIG = {"lng", "tanker", "container", "autos", "cargo", "cruise"}
+# which ships the replay and time lapse can be asked for
+BOATS = {"big": BIG, "tugs": BIG | {"tug"}, "all": set(KINDS)}
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 # (name, latitude, longitude, radius m, kind it means for a cargo ship or tanker berthed there)
 PLACES = [
     ("Everett LNG", 42.3915, -71.0585, 450, "lng"),
     ("Chelsea Creek", 42.3880, -71.0290, 800, None),
     ("the Autoport", 42.3840, -71.0535, 450, "autos"),
+    ("Cruiseport", 42.3470, -71.0330, 350, "cruise"),   # before Conley, whose circle overlaps it
     ("Conley", 42.3440, -71.0270, 550, "container"),
-    ("Cruiseport", 42.3470, -71.0330, 350, "cruise"),
     ("Long Wharf", 42.3600, -71.0485, 300, None),
     ("Navy Yard", 42.3735, -71.0520, 400, None),
     ("Logan", 42.3640, -71.0180, 600, None),
@@ -81,10 +95,21 @@ def bearing(lat1, lon1, lat2, lon2):
 
 
 def to_px(lat, lon, which):
-    lat0, lon0, span = MAPS[which]
+    lat0, lon0, span = LAPSE_MAPS[which]
     kx = 111320.0 * math.cos(math.radians(lat0))
     return ((lon - lon0) * kx / span * SIZE + SIZE / 2,
             -(lat - lat0) * 111320.0 / span * SIZE + SIZE / 2)
+
+
+def keep_for(kind):
+    return KEEP_BIG_S if kind in BIG else KEEP_S
+
+
+def clock(t):
+    """'Sun 3:40pm' in the add-on's time zone (Home Assistant's)."""
+    lt = time.localtime(t)
+    h = lt.tm_hour % 12 or 12
+    return "%s %d:%02d%s" % (DAYS[lt.tm_wday], h, lt.tm_min, "am" if lt.tm_hour < 12 else "pm")
 
 
 def place_at(lat, lon):
@@ -184,6 +209,7 @@ class Ships:
         self.wait_until = 0.0
         self.saved_at = 0.0
         self.source = "AIS: Open Waters"
+        self.day = shipday.Day()
         self._load()
 
     # ---- keeping ----------------------------------------------------------------
@@ -194,17 +220,24 @@ class Ships:
                 doc = json.load(f)
         except (OSError, ValueError):
             return
-        cut = time.time() - KEEP_S
-        self.ships = {m: s for m, s in (doc.get("ships") or {}).items() if s.get("seen", 0) > cut}
-        self.tracks = {m: [p for p in tr if p[0] > cut] for m, tr in (doc.get("tracks") or {}).items()}
-        self.tracks = {m: tr for m, tr in self.tracks.items() if tr}
-        LOG.info("ships: %d tracks from the last 6 hours kept from before", len(self.tracks))
+        now = time.time()
+        self.day.load(doc.get("day"))
+        ships = doc.get("ships") or {}
+        self.ships = {m: s for m, s in ships.items() if s.get("seen", 0) > now - keep_for(s.get("kind"))}
+        self.tracks = {}
+        for m, tr in (doc.get("tracks") or {}).items():
+            cut = now - keep_for((self.ships.get(m) or {}).get("kind"))
+            tr = [p for p in tr if p[0] > cut]
+            if tr and m in self.ships:
+                self.tracks[m] = tr
+        LOG.info("ships: %d tracks kept from before (%d of big ships)", len(self.tracks),
+                 sum(1 for m in self.tracks if self.ships[m].get("kind") in BIG))
 
     def _save(self):
         try:
             tmp = self.save_path + ".tmp"
             with open(tmp, "w") as f:
-                json.dump({"ships": self.ships, "tracks": self.tracks}, f, separators=(",", ":"))
+                json.dump({"ships": self.ships, "tracks": self.tracks, "day": self.day.dump()}, f, separators=(",", ":"))
             os.replace(tmp, self.save_path)
             self.saved_at = time.time()
         except OSError as e:
@@ -250,11 +283,14 @@ class Ships:
                 "place": place, "seen": now, "first": old.get("first", now),
                 "dest": str(p.get("destination") or old.get("dest") or "")[:20],
             }
+            self.day.saw(self, mmsi, self.ships[mmsi], now)
             tr = self.tracks.setdefault(mmsi, [])
-            if not tr or metres(tr[-1][1], tr[-1][2], lat, lon) > 25 or now - tr[-1][0] > 600:
+            # a still ship's position wobbles by tens of metres: only a real shift counts
+            step_m = 100 if (sog if sog is not None else 1) < 0.5 else 25
+            if not tr or metres(tr[-1][1], tr[-1][2], lat, lon) > step_m or now - tr[-1][0] > 600:
                 tr.append([int(now), round(lat, 5), round(lon, 5)])
-        cut = now - KEEP_S
         for m in list(self.tracks):
+            cut = now - keep_for((self.ships.get(m) or {}).get("kind"))
             tr = [p for p in self.tracks[m] if p[0] > cut]
             if tr:
                 self.tracks[m] = tr
@@ -279,6 +315,25 @@ class Ships:
                 raise RuntimeError(f"Open Waters said {r.status}")
             return await r.json(content_type=None)
 
+    async def _detail(self):
+        """Open Waters' detail for the ship of the day, once a day or so."""
+        m = self.day.wants_detail(time.time())
+        if not m:
+            return
+        try:
+            async with self.session.get(f"{API}/{m}", headers=self.headers) as r:
+                if r.status in (401, 403, 429):
+                    self.wait_until = time.time() + BACKOFF_S
+                if r.status != 200:
+                    LOG.info("ships: no details for %s (Open Waters said %s)", m, r.status)
+                    return
+                doc = await r.json(content_type=None)
+            self.day.took_detail(m, doc, time.time())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - the profile just has fewer facts
+            LOG.info("ships: no details for %s: %s", m, str(e)[:120])
+
     async def run(self):
         if not self.enabled:
             return
@@ -297,6 +352,8 @@ class Ships:
                 except Exception as e:  # noqa: BLE001 - shown on the panel, tried again later
                     self.status = str(e)[:160] or type(e).__name__
                     LOG.info("ships: %s", self.status)
+                if time.time() >= self.wait_until:
+                    await self._detail()
                 if time.time() - self.saved_at > 300:
                     self._save()
             await asyncio.sleep(WATCHED_EVERY_S if watched else EVERY_S)
@@ -344,11 +401,13 @@ class Ships:
         return {"n": s["name"] or "Unnamed", "k": KINDS.index(s["kind"]), "w": what,
                 "kn": round(s["sog"]) if s["sog"] is not None and s["sog"] >= 1 else None}
 
-    def answer(self, small=True, trail_min=15):
-        """Live ships on both maps, and the notable ones as lines of text."""
+    def answer(self, small=True, trail_min=15, only=None):
+        """Live ships on both maps (or only the ones named), the notable ones as lines
+        of text, and the day: counts by kind and the ship of the day."""
         self.asked_at = time.time()
         now = time.time()
-        maps = {w: [] for w in MAPS}
+        want = [w for w in MAPS if not only or w in only] or list(MAPS)
+        maps = {w: [] for w in want}
         live = self._live(now)
         for m, s in live.items():
             if not small and s["kind"] in ("pleasure", "fishing", "other") and (s["len"] or 0) < 40:
@@ -356,7 +415,7 @@ class Ships:
             k = KINDS.index(s["kind"])
             state = 1 if s["moored"] else 2 if s["anchored"] else 0
             tr = [p for p in self.tracks.get(m, []) if p[0] > now - trail_min * 60][-6:]
-            for w in MAPS:
+            for w in want:
                 x, y = to_px(s["lat"], s["lon"], w)
                 inside = -4 <= x <= SIZE + 4 and -4 <= y <= SIZE + 4
                 if not inside and not (w == "harbor" and s["kind"] in BIG and self._going(s) == "in"):
@@ -374,56 +433,138 @@ class Ships:
                 "status": self.status, "maps": maps,
                 "list": [self._line(None, s) for s in notable[:12]],
                 "counts": {k: sum(1 for s in live.values() if s["kind"] == k) for k in KINDS},
-                "src": self.source}
+                "day": self.day.answer(self, now), "src": self.source}
 
-    def lapse(self, hours=2, which="harbor", small=False, steps=60, most=40):
+    @staticmethod
+    def _at(tr, t, half):
+        """(lat, lon) of a track at time t, or None where the ship wasn't there:
+        before its first fix (unless within `half` s of it) or GONE_S after its last."""
+        if t < tr[0][0]:
+            return (tr[0][1], tr[0][2]) if tr[0][0] - t < half else None
+        lo, hi = 0, len(tr) - 1
+        while lo < hi:                      # last fix at or before t
+            mid = (lo + hi + 1) // 2
+            if tr[mid][0] <= t:
+                lo = mid
+            else:
+                hi = mid - 1
+        a = tr[lo]
+        if lo == len(tr) - 1:
+            return (a[1], a[2]) if t - a[0] < GONE_S else None
+        b = tr[lo + 1]
+        if b[0] - a[0] < 30 * 60:
+            f = (t - a[0]) / max(1, b[0] - a[0])
+            return a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f
+        return a[1], a[2]
+
+    def _chosen(self, boats, small, t0):
+        kinds = BOATS.get(boats) or BOATS["all"]
+        for m, tr in self.tracks.items():
+            s = self.ships.get(m)
+            if not s or tr[-1][0] < t0 or s["kind"] not in kinds:
+                continue
+            if not small and s["kind"] in ("pleasure", "fishing", "other") and (s["len"] or 0) < 40:
+                continue
+            yield m, tr, s
+
+    def _paths(self, chosen, times, which, half):
+        """Per ship: kind and x, y at each time (-99, -99 where it wasn't there or was off the map)."""
+        out = []
+        for m, tr, s in chosen:
+            pts, any_in = [], False
+            for t in times:
+                at = self._at(tr, t, half)
+                if at is not None:
+                    x, y = to_px(at[0], at[1], which)
+                    if -6 <= x <= SIZE + 6 and -6 <= y <= SIZE + 6:
+                        any_in = True
+                        pts += [round(x), round(y)]
+                        continue
+                pts += [-99, -99]
+            if any_in:
+                out.append((m, s, pts))
+        return out
+
+    def lapse(self, hours=2, which="harbor", small=False, steps=60, most=40, boats="all"):
         """The last hours of tracks, sampled at `steps` even times: per ship its
         kind and x, y at each step (-99 where it wasn't there)."""
         self.asked_at = time.time()
         now = time.time()
-        hours = max(0.5, min(6.0, float(hours)))
+        which = which if which in LAPSE_MAPS else "harbor"
+        hours = max(0.5, min(KEEP_BIG_S / 3600, float(hours)))
         t0 = now - hours * 3600
         dt = hours * 3600 / (steps - 1)
-        out = []
-        ranked = sorted(self.tracks.items(),
-                        key=lambda kv: (self.ships.get(kv[0], {}).get("kind") not in BIG, -len(kv[1])))
-        for m, tr in ranked:
-            s = self.ships.get(m)
-            if not s or tr[-1][0] < t0:
-                continue
-            if not small and s["kind"] in ("pleasure", "fishing", "other") and (s["len"] or 0) < 40:
-                continue
-            pts, j, any_in = [], -1, False
-            for i in range(steps):
-                t = t0 + i * dt
-                while j + 1 < len(tr) and tr[j + 1][0] <= t:
-                    j += 1
-                if j < 0:
-                    # not heard from yet: show it only if its first fix is within half a step
-                    at = tr[0] if tr[0][0] - t < dt / 2 else None
-                elif j == len(tr) - 1:
-                    at = tr[j] if t - tr[j][0] < GONE_S else None
-                else:
-                    a, b = tr[j], tr[j + 1]
-                    if b[0] - a[0] < 30 * 60:
-                        f = (t - a[0]) / max(1, b[0] - a[0])
-                        at = (t, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
-                    else:
-                        at = a
-                if at is None:
-                    pts += [-99, -99]
+        chosen = sorted(self._chosen(boats, small, t0),
+                        key=lambda c: (c[2]["kind"] not in BIG, -len(c[1])))
+        times = [t0 + i * dt for i in range(steps)]
+        out = [{"k": KINDS.index(s["kind"]), "p": pts}
+               for m, s, pts in self._paths(chosen, times, which, dt / 2)][:most]
+        return {"t": int(now), "from": int(t0), "steps": steps, "hours": hours, "map": which,
+                "ships": out, "status": self.status, "src": self.source}
+
+    def replay(self, hours=24, which="harbor", boats="big", small=False, most=24,
+               step_s=60, max_steps=None):
+        """Like lapse, but only the stretches when the chosen ships were moving on
+        the map, back to back, the quiet times between them skipped. Each step
+        has its clock time; `cut` lists the steps where a skip comes before."""
+        self.asked_at = time.time()
+        now = time.time()
+        which = which if which in LAPSE_MAPS else "harbor"
+        hours = max(1.0, min(KEEP_BIG_S / 3600, float(hours)))
+        t0 = now - hours * 3600
+        chosen = list(self._chosen(boats, small, t0))
+
+        def on_map(lat, lon):
+            x, y = to_px(lat, lon, which)
+            return -6 <= x <= SIZE + 6 and -6 <= y <= SIZE + 6
+
+        moving, movers = [], set()
+        for m, tr, s in chosen:
+            # this ship's stretches of steady movement on the map: [start, end, distance, first fix, last fix]
+            mine = []
+            for a, b in zip(tr, tr[1:]):
+                if b[0] < t0 or b[0] - a[0] > 30 * 60:
                     continue
-                x, y = to_px(at[1], at[2], which)
-                if -6 <= x <= SIZE + 6 and -6 <= y <= SIZE + 6:
-                    any_in = True
-                    pts += [round(x), round(y)]
-                else:
-                    pts += [-99, -99]
-            if any_in:
-                out.append({"k": KINDS.index(s["kind"]), "p": pts})
-            if len(out) >= most:
-                break
-        return {"t": int(now), "from": int(t0), "steps": steps, "hours": hours,
+                d = metres(a[1], a[2], b[1], b[2])
+                if d > 60 and d / max(1, b[0] - a[0]) > 0.8 and (on_map(a[1], a[2]) or on_map(b[1], b[2])):
+                    if mine and a[0] - mine[-1][1] < 8 * 60:
+                        mine[-1][1], mine[-1][2], mine[-1][4] = b[0], mine[-1][2] + d, b
+                    else:
+                        mine.append([a[0], b[0], d, a, b])
+            for a, b, d, fa, fb in mine:
+                # a real move, not a position wobbling at a berth or swinging at anchor
+                if d > 500 and metres(fa[1], fa[2], fb[1], fb[2]) > 300:
+                    moving.append((max(t0, a - 180), min(now, b + 180)))
+                    movers.add(m)
+        moving.sort()
+        runs = []
+        for a, b in moving:
+            if runs and a - runs[-1][1] < 8 * 60:
+                runs[-1][1] = max(runs[-1][1], b)
+            else:
+                runs.append([a, b])
+        if not runs:
+            # nothing moved: the whole window evenly, ships where they lay
+            runs = [[t0, now]]
+        total = sum(b - a for a, b in runs)
+        # closer maps get more steps, so a ship moves about the same few pixels a step
+        max_steps = max_steps or {"harbor": 140, "inner": 140, "port": 160}[which]
+        dt = max(step_s, total / max_steps)
+        times, cut = [], []
+        for a, b in runs:
+            n = max(2, int((b - a) / dt) + 1)
+            if times:
+                cut.append(len(times))
+            times += [a + (b - a) * i / (n - 1) for i in range(n)]
+        paths = self._paths(chosen, times, which, dt)
+        # the ones that moved first, then the biggest of the rest
+        paths.sort(key=lambda e: (e[0] not in movers, e[1]["kind"] not in BIG, -(e[1]["len"] or 0)))
+        out = [{"k": KINDS.index(s["kind"]), "p": pts, "m": 1 if m in movers else 0,
+                "f": self._facing(m, s), "n": s["name"] or "Unnamed"}
+               for m, s, pts in paths[:most]]
+        return {"t": int(now), "from": int(t0), "steps": len(times), "hours": hours, "map": which,
+                "replay": 1, "boats": boats if boats in BOATS else "all", "moves": len(movers),
+                "clock": [clock(t) for t in times], "cut": cut,
                 "ships": out, "status": self.status, "src": self.source}
 
     def summary(self):

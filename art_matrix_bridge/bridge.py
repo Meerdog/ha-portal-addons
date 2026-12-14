@@ -101,7 +101,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.23"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.24"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -1630,7 +1630,8 @@ class Bridge:
     async def handle_ships(self, request):
         if not self.authorised(request):
             return web.Response(status=403)
-        body = self.ships.answer(small=request.query.get("small", "1") != "0")
+        only = [w for w in request.query.get("maps", "").split(",") if w]
+        body = self.ships.answer(small=request.query.get("small", "1") != "0", only=only)
         return web.json_response(body, headers={"Cache-Control": "no-store"})
 
     async def handle_ships_lapse(self, request):
@@ -1641,9 +1642,12 @@ class Bridge:
         except ValueError:
             hours = 2.0
         which = request.query.get("map", "harbor")
-        if which not in ("harbor", "inner"):
-            which = "harbor"
-        body = self.ships.lapse(hours, which, small=request.query.get("small", "0") == "1")
+        boats = request.query.get("boats", "all")
+        small = request.query.get("small", "0") == "1"
+        if request.query.get("replay") == "1":
+            body = self.ships.replay(hours, which, boats, small=small)
+        else:
+            body = self.ships.lapse(hours, which, small=small, boats=boats)
         return web.json_response(body, headers={"Cache-Control": "no-store"})
 
     # ---- weather ----------------------------------------------------------------
@@ -2057,7 +2061,7 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <p id=mbta class=muted>Not used yet. The add-on asks the MBTA for the map only while the frame shows this mode (the history log below asks for the home stop twice a minute).</p>
   <hr>
   <h2>Harbor mode</h2>
-  <p id=ships class=muted>Starting. Ships in Boston Harbor from Open Waters AIS, asked once a minute (every 30 s while the frame shows the mode) and kept for 6 hours for the time lapse.</p>
+  <p id=ships class=muted>Starting. Ships in Boston Harbor from Open Waters AIS, asked once a minute (every 30 s while the frame shows the mode) and kept for 6 hours (2 days for big ships) for the time lapse and replay.</p>
   <hr>
   <h2>Weather mode</h2>
   <p id=wx class=muted>Not used yet. The frame's pages read the weather entity only while this mode shows (the history log below reads it every 10 minutes).</p>
