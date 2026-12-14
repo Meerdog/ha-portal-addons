@@ -64,7 +64,8 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 - `porch_station_match` (optional): words that the station's entity ids all hold, if the add-on picks the wrong sensors or the station comes some other way (MQTT, say).
 - `porch_station_on_picture`: on by default; switch off to keep the forecast service's numbers on the picture page. When the rain gauge sees rain and the forecast service doesn't, the picture shows rain.
 - `starmap_latitude`, `starmap_longitude`: optional; Home Assistant's home location otherwise.
-- `history`, `history_stop`: the weather and train log (on, Stony Brook by default).
+- `history`, `history_stop`: the weather, porch station and train log (on, Stony Brook by default).
+  The porch station is logged every 5 minutes while `porch_station` is on and a station is found.
   The database is `/share/art_matrix/history.db`.
 - `auto_update_*`: fetch new frame plugins from the home portal by itself.
 - `artist_photos`, `lyrics`: the WiiM Art artist and lyrics pages (frame release 16 or newer).

@@ -27,8 +27,8 @@ Weather mode (see weather.py and wxmap.py)
   GET  /weather?map=1         today, 7 days, alerts; with map=1 the radar map's details
   GET  /weather/map.png       the local radar map, 128x128 PNG
 
-History (see history.py): weather every 10 minutes and every train at the home
-stop, logged all the time to /share/art_matrix/history.db for later analysis.
+History (see history.py): weather every 10 minutes, the porch station every 5
+and every train at the home stop, logged all the time to /share/art_matrix/history.db for later analysis.
 Browsed and downloaded (CSV, or the whole database) from the sidebar page.
 
 Frame updates (see updates.py; autoupdate.py fetches new ones from the home
@@ -42,7 +42,7 @@ only signed-in Home Assistant users can upload)
   POST /upload                a zip of plugin folders (wiim_art/, nate_photos/)
   GET  /status                JSON for that page
   GET  /history               the log's counts, latest readings and trains
-  GET  /history/<table>.csv   weather, trains or predictions (?days=N)
+  GET  /history/<table>.csv   weather, trains, predictions or station (?days=N)
   GET  /history/history.db    a copy of the whole log
   GET  /schedule              time-of-day schedules and what they're doing
   POST /schedule              {"slots": [...], "enabled": bool} replaces them
@@ -101,7 +101,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.18"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.19"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -1697,7 +1697,7 @@ class Bridge:
 
     async def handle_history_csv(self, request):
         what = request.match_info["table"]
-        if what not in ("weather", "trains", "predictions") or self.history.db is None:
+        if what not in ("weather", "trains", "predictions", "station") or self.history.db is None:
             return web.Response(status=404, text="No such log.")
         try:
             days = max(1, min(int(request.query.get("days", "0")), 100000)) if request.query.get("days") else None
@@ -2098,14 +2098,16 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
     <dl>
       <dt>Weather</dt><dd id=hwx>none yet</dd>
       <dt>Trains</dt><dd id=htr>none yet</dd>
+      <dt>Porch station</dt><dd id=hst>none yet</dd>
       <dt>Size</dt><dd id=hsize>-</dd>
       <dt>File</dt><dd id=hpath class=muted>-</dd>
     </dl>
-    <p class=muted>Weather every 10 minutes, and every train at the stop: when it was first predicted, what that said, and when it really came and went (to about 30 s). Times in the files are local.</p>
+    <p class=muted>Weather every 10 minutes, your porch station every 5, and every train at the stop: when it was first predicted, what that said, and when it really came and went (to about 30 s). Times in the files are local.</p>
     <p class=row>
       <a class=btn href="history/weather.csv" download>Weather CSV</a>
       <a class=btn href="history/trains.csv" download>Trains CSV</a>
       <a class=btn href="history/predictions.csv" download>Predictions CSV</a>
+      <a class=btn href="history/station.csv" download>Porch station CSV</a>
       <a class=btn href="history/history.db" download>Whole database</a>
       <a class=btn href="song-positions.csv" download>Song positions (lyrics timing)</a>
     </p>
@@ -2308,7 +2310,9 @@ async function refreshHistory(){
     const w=h.weather,t=h.trains;
     $('hwx').textContent=(w.rows??0).toLocaleString()+' readings'+(w.status==='ok'&&w.last?`, last ${ago(w.ago_s)}: ${w.last.condition}, ${w.last.temp}${w.last.unit}`:w.status==='ok'?'':` (${w.status})`);
     $('htr').textContent=(t.rows??0).toLocaleString()+' trains, '+(t.predictions??0).toLocaleString()+' prediction changes'+(t.status==='ok'?`, ${t.due} due now`:` (${t.status})`);
-    $('hsize').textContent=mb(h.size)+(h.per_year_mb!==null?`, about ${h.per_year_mb} MB a year at this rate`:', about 60 to 80 MB a year');
+    const s=h.station||{};
+    $('hst').textContent=(s.rows??0).toLocaleString()+' readings'+(s.status==='ok'&&s.last?`, last ${ago(s.ago_s)}: ${s.last.temp}${s.last.unit}, ${s.last.humidity??'-'}% humidity`:s.status==='ok'?'':` (${s.status})`);
+    $('hsize').textContent=mb(h.size)+(h.per_year_mb!==null?`, about ${h.per_year_mb} MB a year at this rate`:', about 70 to 90 MB a year');
     $('hpath').textContent=h.path;
     $('hstop').textContent=h.stop;
     const rows=t.recent.map(r=>{

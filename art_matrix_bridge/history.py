@@ -17,6 +17,12 @@ What it logs
                arrived and left, worked out from the MBTA's live data
   predictions  each time a train's predicted time moved by 30 s or more, so
                you can see how a prediction drifted as the train came
+  station      every 5 minutes, your own weather station (the Ecowitt the
+               porch_station option finds): temperature, feels-like, dew point,
+               humidity, wind, gust and direction, rain rate, today's and this
+               event's rain, pressure and its 3-hour change, UV, sunlight and
+               lightning, as Home Assistant gives them, with their units.
+               Nothing is logged while the station is quiet (30 minutes or more)
 
 How "really arrived and left" is worked out: every 30 s the add-on asks the
 MBTA for the predictions at the stop, with the trains' positions. A train
@@ -27,10 +33,12 @@ it was due is logged as "dropped", and one the MBTA cancels or skips as
 "cancelled" or "skipped".
 
 Calls: 2 a minute to the MBTA's V3 API (well under its 20 a minute without a
-key, even with the frame's MBTA mode on screen, about 8 a minute), and one
-read of Home Assistant every 10 minutes.
+key, even with the frame's MBTA mode on screen, about 8 a minute), one read
+of Home Assistant every 10 minutes for the weather, and one every 5 minutes
+for the station (one look per sensor).
 
-Size: about 60 to 80 MB a year all told, most of it the predictions table.
+Size: about 70 to 90 MB a year all told, most of it the predictions table
+(the station adds about 10 MB a year).
 
 The database is /share/art_matrix/history.db (Home Assistant's share folder,
 so the Samba, File editor or SQLite Web add-ons can reach it), or
@@ -41,6 +49,7 @@ Sidebar page routes (ingress only)
   GET history/weather.csv     ?days=N for the last N days, all by default
   GET history/trains.csv
   GET history/predictions.csv
+  GET history/station.csv
   GET history/history.db      a copy of the whole database
 """
 
@@ -64,6 +73,7 @@ from weather import _mph, _num, _zone
 LOG = logging.getLogger("art_matrix_bridge")
 
 WEATHER_EVERY_S = 10 * 60
+STATION_EVERY_S = 5 * 60
 TRAINS_EVERY_S = 30
 STATS_EVERY_S = 60
 DAY_STARTS_H = 3            # the MBTA's service day runs from about 3 AM to 3 AM
@@ -104,7 +114,27 @@ CREATE TABLE IF NOT EXISTS predictions (
 );
 CREATE INDEX IF NOT EXISTS predictions_trip ON predictions (service_date, trip_id);
 CREATE INDEX IF NOT EXISTS predictions_at ON predictions (at);
+CREATE TABLE IF NOT EXISTS station (
+  ts INTEGER PRIMARY KEY,         -- when the add-on read it (unix seconds)
+  reported INTEGER,               -- when the station last reported
+  temp REAL, feels REAL, dew_point REAL, temp_unit TEXT,
+  humidity REAL,
+  wind REAL, gust REAL, wind_unit TEXT, wind_bearing REAL,
+  rain_rate REAL, rain_rate_unit TEXT,
+  rain_today REAL, rain_event REAL, rain_unit TEXT,
+  pressure REAL, pressure_3h REAL, pressure_unit TEXT,   -- pressure_3h: the change over 3 hours
+  uv REAL, solar REAL,
+  lightning_strikes REAL, lightning_distance REAL, lightning_distance_unit TEXT,
+  lightning_last INTEGER,
+  entity TEXT                     -- the temperature sensor, so a changed station shows
+);
 """
+
+STATION_COLS = ("ts", "reported", "temp", "feels", "dew_point", "temp_unit", "humidity",
+                "wind", "gust", "wind_unit", "wind_bearing", "rain_rate", "rain_rate_unit",
+                "rain_today", "rain_event", "rain_unit", "pressure", "pressure_3h", "pressure_unit",
+                "uv", "solar", "lightning_strikes", "lightning_distance", "lightning_distance_unit",
+                "lightning_last", "entity")
 
 TRIP_COLS = ("service_date", "trip_id", "route", "direction", "headsign", "stop_id", "vehicle",
              "sched_arr", "sched_dep", "first_seen", "first_pred", "last_pred",
@@ -138,6 +168,7 @@ class History:
         self.offset = None    # the MBTA's own UTC offset, if there's no time zone database
         self.w_at, self.w_status, self.w_last = 0.0, "starting", None
         self.t_at, self.t_status = 0.0, "starting"
+        self.s_at, self.s_status, self.s_last = 0.0, "starting", None
         self.stats, self.stats_at = None, 0.0
 
     # ---- the database ---------------------------------------------------------
@@ -208,22 +239,19 @@ class History:
         if self.db is None:
             return
         await asyncio.gather(self._every(self.poll_weather, WEATHER_EVERY_S, "w"),
-                             self._every(self.poll_trains, TRAINS_EVERY_S, "t"))
+                             self._every(self.poll_trains, TRAINS_EVERY_S, "t"),
+                             self._every(self.poll_station, STATION_EVERY_S, "s"))
 
     async def _every(self, job, seconds, which):
-        await asyncio.sleep(5 if which == "w" else 8)
+        await asyncio.sleep({"w": 5, "t": 8, "s": 20}[which])
         while True:
             started = time.time()
             try:
                 await job()
             except Exception as e:  # noqa: BLE001  network blips, odd answers: try again next time
                 why = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-                LOG.warning("history (%s): %s", "weather" if which == "w" else "trains", why)
-                status = f"last try failed ({why})"[:100]
-                if which == "w":
-                    self.w_status = status
-                else:
-                    self.t_status = status
+                LOG.warning("history (%s): %s", {"w": "weather", "t": "trains", "s": "station"}[which], why)
+                setattr(self, which + "_status", f"last try failed ({why})"[:100])
             await asyncio.sleep(max(1.0, seconds - (time.time() - started)))
 
     # ---- weather --------------------------------------------------------------
@@ -263,6 +291,44 @@ class History:
                 _num(a.get("wind_bearing")), _num(a.get("cloud_coverage")),
                 _num(a.get("visibility")), a.get("visibility_unit") or "", _num(a.get("uv_index")),
                 sun.get("state") or "", _num(sa.get("elevation")))
+
+    # ---- the porch station ----------------------------------------------------
+
+    async def poll_station(self):
+        station = getattr(self.weather, "station", None)
+        if station is None or not station.on:
+            self.s_status = "off (the porch_station option)"
+            return
+        await station.refresh()       # it only reads by itself while the frame shows Weather
+        got = station.reading()
+        if got is None:
+            self.s_status = "no station found" if not station.sensors else \
+                f"nothing to log: the station is {station.status}" if station.status.startswith("quiet") \
+                else f"nothing to log ({station.status})"
+            return
+        row = self.station_row(got, station.sensors.get("t", ""), int(time.time()))
+        await asyncio.to_thread(self._write, f"INSERT OR REPLACE INTO station VALUES "
+                                f"({','.join('?' * len(STATION_COLS))})", [row])
+        self.s_at = time.time()
+        self.s_last = {"temp": row[2], "unit": row[5], "humidity": row[6], "wind": row[7],
+                       "wind_unit": row[9], "rain_today": row[13], "rain_unit": row[15]}
+        self.s_status = "ok"
+
+    @staticmethod
+    def station_row(got, entity, now):
+        def val(k):
+            return (got.get(k) or (None, ""))[0]
+
+        def unit(*ks):
+            return next((got[k][1] for k in ks if got.get(k) and got[k][1]), "")
+
+        p, pu = val("p"), unit("p")
+        trend = got.get("p_3h")
+        return (now, got.get("reported"), val("t"), val("fl"), val("dp"), unit("t", "fl", "dp"),
+                val("h"), val("w"), val("g"), unit("w", "g"), val("dir"),
+                val("rr"), unit("rr"), val("rd"), val("re"), unit("rd", "re"),
+                p, None if trend is None or p is None else round(p - trend, 3), pu,
+                val("uv"), val("sr"), val("ls"), val("ld"), unit("ld"), val("lt"), entity)
 
     # ---- trains ---------------------------------------------------------------
 
@@ -395,14 +461,15 @@ class History:
 
     def _stats(self):
         out = {}
-        for table in ("weather", "trains", "predictions"):
+        for table in ("weather", "trains", "predictions", "station"):
             _, r = self._query(f"SELECT COUNT(*) FROM {table}")
             out[table] = r[0][0]
         _, r = self._query("SELECT MIN(ts) FROM weather")
         first = r[0][0]
-        _, r2 = self._query("SELECT MIN(first_seen) FROM trains")
-        if r2[0][0] and (first is None or r2[0][0] < first):
-            first = r2[0][0]
+        for sql in ("SELECT MIN(first_seen) FROM trains", "SELECT MIN(ts) FROM station"):
+            _, r2 = self._query(sql)
+            if r2[0][0] and (first is None or r2[0][0] < first):
+                first = r2[0][0]
         out["since"] = first
         cols, rows = self._query(
             "SELECT direction, headsign, first_seen, first_pred, arrived, departed, outcome, vehicle "
@@ -443,6 +510,8 @@ class History:
                        "rows": s.get("trains"), "predictions": s.get("predictions"), "due": len(self.live),
                        "recent": s.get("recent") or [], "late_avg_s": s.get("late_avg_s"),
                        "late_n": s.get("late_n") or 0},
+            "station": {"status": self.s_status, "ago_s": round(now - self.s_at) if self.s_at else None,
+                        "last": self.s_last, "rows": s.get("station")},
             "since": s.get("since"),
         }
 
@@ -452,7 +521,7 @@ class History:
         return self.local(ts).strftime("%Y-%m-%d %H:%M:%S") if ts else ""
 
     def export(self, what, days=None):
-        """CSV text for weather, trains or predictions, times in local time."""
+        """CSV text for weather, trains, predictions or station, times in local time."""
         since = int(time.time() - days * 86400) if days else 0
         out = io.StringIO()
         w = csv.writer(out)
@@ -461,6 +530,14 @@ class History:
             w.writerow(["time"] + cols[1:])
             for r in rows:
                 w.writerow([self._fmt(r[0]), self._fmt(r[1])] + list(r[2:]))
+        elif what == "station":
+            cols, rows = self._query("SELECT * FROM station WHERE ts >= ? ORDER BY ts", (since,))
+            w.writerow(["time"] + cols[1:])
+            last = cols.index("lightning_last")
+            for r in rows:
+                r = list(r)
+                r[last] = self._fmt(r[last])
+                w.writerow([self._fmt(r[0]), self._fmt(r[1])] + r[2:])
         elif what == "trains":
             _, rows = self._query(
                 "SELECT service_date, direction, headsign, vehicle, sched_arr, first_seen, first_pred, "

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.19
+- The history log now keeps your porch station too: a new `station` table in history.db, one row
+  every 5 minutes with the outdoor temperature, feels like, dew point, humidity, wind, gust and
+  direction, rain rate, today's and this event's rain, pressure and its 3-hour change, UV,
+  sunlight and lightning, as Home Assistant gives them (with their units). It runs all the time,
+  whatever the frame shows, and skips readings while the station is quiet. About 10 MB a year.
+- The sidebar's History section shows the station's rows and last reading, and has a Porch
+  station CSV download (`history/station.csv`, `?days=N` works too).
+
 ## 0.9.18
 - Your own weather station for the frame's Weather mode (frame release 31). The add-on finds the
   station in Home Assistant by itself (the Ecowitt integration's sensors, or sensors named for an

@@ -360,6 +360,28 @@ class Station:
         self.status = "ok"
         return {k: val for k, val in out.items() if val is not None}
 
+    def reading(self):
+        """The readings as Home Assistant gives them, for the history log: {"reported": unix
+        seconds, kind: (number, unit)}, or None when the station is off, unknown or quiet."""
+        if not self.on or not self.sensors or not self.states:
+            return None
+        age = self._age()
+        if age is None or age > QUIET_S:
+            if age is not None:
+                self.status = f"quiet for {round(age / 60)} minutes"
+            return None
+        out = {"reported": int(time.time() - age)}
+        for kind in self.sensors:
+            val, unit = self._value(kind)
+            if kind == "lt":
+                t = _when(val)
+                out[kind] = (int(t.timestamp()) if t else None, "")
+            else:
+                out[kind] = (_num(val), unit)
+        if self.trend is not None and "p" in out:
+            out["p_3h"] = _num(self.trend)       # the pressure 3 hours ago, same unit
+        return out
+
     def onto_picture(self, wx):
         """The picture page's numbers from the porch (wx is the /weather answer, changed in place)."""
         st = wx.get("station")
