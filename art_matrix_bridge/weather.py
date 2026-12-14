@@ -144,6 +144,7 @@ class Weather:
         self.note = ""           # why a different entity is in use
         self.state, self.state_at = None, 0.0
         self.sun = ""
+        self.sun_times = {}         # {"rise": minutes, "set": minutes}, local time
         self.days, self.forecast_at = [], 0.0
         self.first = None
         self.forecast_problem = ""
@@ -210,7 +211,20 @@ class Weather:
         self.state, self.state_at = st, time.time()
         sun = await self._get_state("sun.sun")
         self.sun = (sun or {}).get("state", "")
+        self.sun_times = self._sun_times((sun or {}).get("attributes") or {})
         self.status = "ok"
+
+    def _sun_times(self, attrs):
+        """The next sunrise and sunset as minutes after midnight, local time, for the
+        porch page's sun line (tomorrow's sunrise stands in for today's, a minute or two off)."""
+        tz = self._tz()
+        out = {}
+        for key, theirs in (("rise", "next_rising"), ("set", "next_setting")):
+            t = _when(attrs.get(theirs), tz)
+            if t is not None:
+                t = t.astimezone(tz) if tz else t.astimezone()
+                out[key] = t.hour * 60 + t.minute
+        return out
 
     def _parse_days(self, raw):
         attrs = (self.state or {}).get("attributes") or {}
@@ -358,6 +372,7 @@ class Weather:
             "clouds": _num(attrs.get("cloud_coverage")),
             "wind": _mph(attrs.get("wind_speed"), attrs.get("wind_speed_unit")),
             "sun": self.sun,
+            **self.sun_times,
             "days": self.days,
             "alerts": self.alerts if self.alerts_on else [],
             "age_s": round(now - self.state_at),

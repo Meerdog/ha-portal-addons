@@ -40,6 +40,7 @@ STATION_WORDS = ("ecowitt", "wittboy", "ws90", "ws80", "ws69", "wh80", "wh90", "
 SKIP = re.compile(r"indoor|inside|battery|signal|voltage|heap|runtime|interval|firmware|"
                   r"\bch\s?\d|channel|soil|leaf|pm2|pm10|co2|aqi|\b(temp|humidity|temperature) \d|"
                   r" \d+$|weekly|monthly|yearly|hourly|24h|total|max|min |minimum|maximum|piezo state|vpd|deficit")
+INDOOR_SKIP = re.compile(r"\bch\s?\d|channel|dew|feels|apparent|heat|chill|absolute|battery|max|min |24h")
 DIRS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 RAINY = ("rainy", "pouring", "lightning-rainy", "snowy", "snowy-rainy", "hail", "lightning")
 
@@ -66,6 +67,14 @@ def _kind(st):
     dc = str(a.get("device_class") or "")
     unit = str(a.get("unit_of_measurement") or "")
     n = _name(st)
+    if "indoor" in n or "inside" in n:        # the console's own sensor, inside the house
+        if INDOOR_SKIP.search(n):
+            return None
+        if dc == "temperature" or unit in ("°F", "°C"):
+            return "ti"
+        if dc == "humidity" or (unit == "%" and "humid" in n):
+            return "hi"
+        return None
     if "lightning" in n:
         if "distance" in n:
             return "ld"
@@ -341,9 +350,11 @@ class Station:
                "dir": _compass(v("dir")[0]),
                "rr": _depth(*v("rr"), want_f), "rd": _depth(*v("rd"), want_f), "re": _depth(*v("re"), want_f),
                "p": _press(*v("p"), want_f), "uv": _num(v("uv")[0]), "sr": _num(v("sr")[0]),
+               "ti": _temp(*v("ti"), want_f), "hi": _num(v("hi")[0]),
                "u": "us" if want_f else "si", "age_s": None if age is None else round(age)}
-        if out["h"] is not None:
-            out["h"] = round(out["h"])
+        for k in ("h", "hi"):
+            if out[k] is not None:
+                out[k] = round(out[k])
         if out["uv"] is not None:
             out["uv"] = round(out["uv"], 1)
         raw_p, p_unit = v("p")
@@ -372,6 +383,8 @@ class Station:
             return None
         out = {"reported": int(time.time() - age)}
         for kind in self.sensors:
+            if kind in ("ti", "hi"):
+                continue                         # indoors: not in the porch log
             val, unit = self._value(kind)
             if kind == "lt":
                 t = _when(val)

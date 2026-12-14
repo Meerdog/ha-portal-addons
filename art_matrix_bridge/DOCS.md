@@ -60,7 +60,7 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 - `ships`: on by default; ships in Boston Harbor for the Harbor mode, from Open Waters AIS (no account needed).
 - `ships_contact`: optional email or web address sent to Open Waters with each request, as it asks apps to do.
 - `weather_entity`, `weather_alerts`, `weather_map`: the Weather mode.
-- `porch_station`: on by default; finds your own weather station (an Ecowitt, through Home Assistant's Ecowitt integration) for the Weather mode's porch page (frame release 31 or newer; the console-style page from release 32).
+- `porch_station`: on by default; finds your own weather station (an Ecowitt, through Home Assistant's Ecowitt integration) for the Weather mode's porch page (frame release 31 or newer; the grid page from release 34 also shows the console's inside temperature and today's sunrise and sunset).
 - `porch_station_match` (optional): words that the station's entity ids all hold, if the add-on picks the wrong sensors or the station comes some other way (MQTT, say).
 - `porch_on_picture`: off by default, so the picture page (the girl) shows the forecast service's numbers. Switch on to put the porch's temperature, feels like, humidity and wind there instead, and show rain when the rain gauge sees it and the forecast service doesn't. (It replaces `porch_station_on_picture` from 0.9.18 to 0.9.20, which is no longer read.)
 - `starmap_latitude`, `starmap_longitude`: optional; Home Assistant's home location otherwise.

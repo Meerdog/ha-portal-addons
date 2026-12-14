@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.23
+- The Weather mode's porch page gets its inside temperature and humidity from the station's
+  console (the indoor sensors, which the porch readings leave out), and today's sunrise and
+  sunset from Home Assistant's sun. For the grid-style porch page in frame release 34.
+  The porch log in history.db is unchanged (outdoor readings only).
+- Corrects 0.9.21's note: the console-style page was frame release 33, not 32.
+
 ## 0.9.21
 - The picture page (the girl) goes back to the forecast service's numbers by default; the porch
   station has its own console-style page (frame release 32). The new `porch_on_picture` option,
