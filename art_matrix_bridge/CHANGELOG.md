@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.18
+- Your own weather station for the frame's Weather mode (frame release 31). The add-on finds the
+  station in Home Assistant by itself (the Ecowitt integration's sensors, or sensors named for an
+  Ecowitt hub or station) and sends its outdoor temperature, feels like, dew point, humidity, wind,
+  gusts and direction, rain rate and today's rain, pressure with its 3-hour trend (from Home
+  Assistant's history), UV index and lightning, in the weather entity's units. The frame shows them
+  on a new porch page beside the girl.
+- The picture page uses the porch's temperature, feels like, humidity and wind (so the girl dresses
+  for the porch), and shows rain when the rain gauge sees it and the forecast service doesn't.
+- New options: `porch_station`, `porch_station_match`, `porch_station_on_picture`. The sidebar's
+  weather line says which station sensor it reads. Only while the Weather mode shows: each sensor
+  at most once a minute, the sensor list every 30 minutes, the pressure history every 15.
+
 ## 0.9.17
 - Ships in Boston Harbor for the frame's new Harbor mode (frame release 30). The add-on asks
   Open Waters AIS (free, no account) for every ship in a box around the harbor once a minute,

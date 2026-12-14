@@ -155,6 +155,7 @@ class Weather:
         self.wait_until = 0.0
         self.asked_at = 0.0
         self.map = None          # wxmap.RadarMap, set by the bridge
+        self.station = None      # station.Station (Nate's Ecowitt), set by the bridge
 
     def _headers(self):
         return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
@@ -337,12 +338,14 @@ class Weather:
                 self.wait_until = now + BACKOFF_S
             if self.alerts_on and now - self.alerts_at >= ALERTS_EVERY_S:
                 await self._refresh_alerts()
+            if self.station is not None:
+                await self.station.refresh()
         st = self.state
         if not st:
             return {"ok": False, "status": self.status}
         attrs = st.get("attributes") or {}
         fc = self.first or {}
-        return {
+        out = {
             "ok": True,
             "entity": self.entity,
             "condition": st.get("state", ""),
@@ -360,6 +363,11 @@ class Weather:
             "age_s": round(now - self.state_at),
             **({"map": self._map_info()} if want_map and self.map is not None else {}),
         }
+        porch = self.station.answer(out["unit"]) if self.station is not None else None
+        if porch is not None:
+            out["station"] = porch
+            self.station.onto_picture(out)
+        return out
 
     def _map_info(self):
         self.map.want()
@@ -383,6 +391,8 @@ class Weather:
                     line += ". No weather alerts"
             if self.note:
                 line += f". {self.note}"
+        if self.station is not None and (self.station.sensors or self.station.found_at):
+            line += ". Porch station: " + self.station.summary()["status"]
         if self.map is not None and (self.map.wanted_at or not self.map.on):
             line += ". " + self.map.summary()
         asked = round(time.time() - self.asked_at) if self.asked_at else None
