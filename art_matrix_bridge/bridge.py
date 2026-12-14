@@ -101,7 +101,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.20"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.21"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -196,7 +196,7 @@ def load_options():
         "weather_map": True,
         "porch_station": True,
         "porch_station_match": "",
-        "porch_station_on_picture": True,
+        "porch_on_picture": False,
         "starmap_latitude": "",
         "starmap_longitude": "",
         "history": True,
@@ -461,7 +461,7 @@ class Bridge:
         self.weather.map = RadarMap(session, self.weather, OPT.get("weather_map", True) is not False)
         self.weather.station = Station(session, SUPERVISOR, TOKEN, OPT.get("porch_station", True) is not False,
                                        OPT.get("porch_station_match") or "",
-                                       OPT.get("porch_station_on_picture", True) is not False)
+                                       OPT.get("porch_on_picture", False) is True)
         self.history = History(self.mbta, self.weather, OPT.get("history", True) is not False,
                                OPT.get("history_stop") or "Stony Brook")
         self.sky = Sky(session, SUPERVISOR, TOKEN, OPT.get("starmap_latitude"), OPT.get("starmap_longitude"))

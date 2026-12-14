@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.21
+- The picture page (the girl) goes back to the forecast service's numbers by default; the porch
+  station has its own console-style page (frame release 32). The new `porch_on_picture` option,
+  off by default, puts the porch numbers back on the picture. It replaces
+  `porch_station_on_picture`, which is no longer read (so a saved "on" from 0.9.18 doesn't carry).
+
 ## 0.9.20
 - Fixes 0.9.18 and 0.9.19 not starting ("No module named 'station'"): the image now includes
   station.py, the porch station code. Nothing else changes.

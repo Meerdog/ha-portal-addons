@@ -60,9 +60,9 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 - `ships`: on by default; ships in Boston Harbor for the Harbor mode, from Open Waters AIS (no account needed).
 - `ships_contact`: optional email or web address sent to Open Waters with each request, as it asks apps to do.
 - `weather_entity`, `weather_alerts`, `weather_map`: the Weather mode.
-- `porch_station`: on by default; finds your own weather station (an Ecowitt, through Home Assistant's Ecowitt integration) for the Weather mode's porch page, and puts its temperature, feels like, humidity and wind on the picture page in place of the forecast service's (frame release 31 or newer).
+- `porch_station`: on by default; finds your own weather station (an Ecowitt, through Home Assistant's Ecowitt integration) for the Weather mode's porch page (frame release 31 or newer; the console-style page from release 32).
 - `porch_station_match` (optional): words that the station's entity ids all hold, if the add-on picks the wrong sensors or the station comes some other way (MQTT, say).
-- `porch_station_on_picture`: on by default; switch off to keep the forecast service's numbers on the picture page. When the rain gauge sees rain and the forecast service doesn't, the picture shows rain.
+- `porch_on_picture`: off by default, so the picture page (the girl) shows the forecast service's numbers. Switch on to put the porch's temperature, feels like, humidity and wind there instead, and show rain when the rain gauge sees it and the forecast service doesn't. (It replaces `porch_station_on_picture` from 0.9.18 to 0.9.20, which is no longer read.)
 - `starmap_latitude`, `starmap_longitude`: optional; Home Assistant's home location otherwise.
 - `history`, `history_stop`: the weather, porch station and train log (on, Stony Brook by default).
   The porch station is logged every 5 minutes while `porch_station` is on and a station is found.

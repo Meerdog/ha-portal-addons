@@ -13,7 +13,7 @@ UV index, solar radiation and lightning. Each comes in the weather entity's unit
 (°F gives mph, inches and inHg; °C gives km/h, mm and hPa).
 
 The frame gets it as "station" in /weather, for its porch page. The picture page
-also uses it, unless porch_station_on_picture is off: the porch temperature, feels like,
+also uses it when the porch_on_picture option is on: the porch temperature, feels like,
 humidity and wind in place of the forecast service's, and rain when the gauge
 says it is raining and the service doesn't.
 
@@ -204,7 +204,7 @@ def _when(text):
 
 
 class Station:
-    def __init__(self, session, base, token, on=True, match="", on_picture=True):
+    def __init__(self, session, base, token, on=True, match="", on_picture=False):
         self.session = session
         self.base = base.rstrip("/")
         self.token = token
