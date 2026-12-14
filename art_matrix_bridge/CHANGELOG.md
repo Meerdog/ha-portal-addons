@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.20
+- Fixes 0.9.18 and 0.9.19 not starting ("No module named 'station'"): the image now includes
+  station.py, the porch station code. Nothing else changes.
+
 ## 0.9.19
 - The history log now keeps your porch station too: a new `station` table in history.db, one row
   every 5 minutes with the outdoor temperature, feels like, dew point, humidity, wind, gust and
