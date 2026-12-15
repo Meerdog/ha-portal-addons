@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.25
+- Ship of the day: the card also comes as rows in a fixed order (Type, Size, Built, Flag,
+  Here, To, Seen, then Line and Tons when known; blank where unknown), so frame release 39's
+  Harbor 0.5.0 can show it the same way every day on one page. The old list of facts stays
+  for Harbor 0.4.0.
+
 ## 0.9.24
 - Harbor mode: the add-on now keeps big ships' tracks (LNG carriers, tankers, container ships,
   car carriers, cargo ships and cruise ships) for 2 days, other boats' for 6 hours as before.

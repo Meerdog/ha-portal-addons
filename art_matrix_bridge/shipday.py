@@ -359,7 +359,51 @@ class Day:
         elif self.since < stay:
             facts.append("First visit I've seen since %s %d" % (MONTHS[int(self.since[5:7]) - 1],
                                                                  int(self.since[8:10])))
-        return {"n": s.get("name") or "Unnamed", "k": KINDS.index(s["kind"]), "facts": facts}
+        # the same, as rows in a fixed order (Harbor 0.5.0 and newer): "" where unknown
+        rows = [["Type", ONE.get(s["kind"], "Ship")]]
+        size = ""
+        if length:
+            size = "%s ft long" % format(int(round(length * 3.281)), ",")
+            if d.get("beam"):
+                size = "%s x %d ft" % (format(int(round(length * 3.281)), ","), round(d["beam"] * 3.281))
+        rows.append(["Size", size])
+        built = ""
+        if d.get("built"):
+            built = str(d["built"]) + (", " + d["builder"] if d.get("builder") else "")
+        elif d.get("builder"):
+            built = d["builder"]
+        rows.append(["Built", built])
+        rows.append(["Flag", flag or ""])
+        here = ""
+        if first:
+            if not came and now - first[0] > 47 * 3600:
+                here = "2 days or more"
+            else:
+                here = ("In " if came else "Since ") + hm(first[0], today)
+            if not live:
+                here += ", left " + hm(s["seen"], today)
+            elif s.get("moored") and s.get("place"):
+                here += ", " + s["place"]
+            elif ships._going(s) == "out":
+                here += ", heading out"
+            elif ships._going(s) == "in" and came:
+                here += ", coming in"
+        rows.append(["Here", here])
+        rows.append(["To", nice(dest) if dest and not any(h in dest.upper() for h in HOME) else ""])
+        if earlier:
+            seen = "Last here %s %d" % (MONTHS[int(earlier[-1][5:7]) - 1], int(earlier[-1][8:10]))
+        elif self.since < stay:
+            seen = "First visit"
+        else:
+            seen = ""
+        rows.append(["Seen", seen])
+        if d.get("operator") or d.get("owner"):
+            rows.append(["Line", d.get("operator") or d.get("owner")])
+        if d.get("gt"):
+            rows.append(["Tons", "%s gross" % format(int(round(d["gt"])), ",")])
+        elif d.get("dwt"):
+            rows.append(["Tons", "%s dwt" % format(int(round(d["dwt"])), ",")])
+        return {"n": s.get("name") or "Unnamed", "k": KINDS.index(s["kind"]), "facts": facts, "rows": rows}
 
     def answer(self, ships, now):
         self.roll(ships, now)
