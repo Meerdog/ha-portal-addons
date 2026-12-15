@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.27
+- Sprite art: ask Gemini with the v1beta request shape first. The v1 shape refused plain
+  aspect ratios and sizes ("Invalid value"), and 0.9.26 stopped there instead of trying the
+  other shape. Either shape now falls back to the other on that kind of refusal.
+
 ## 0.9.26
 - Sprite art from Google's image models, without the chat back and forth. Ask through Home
   Assistant (`hassio.app_stdin` to this add-on with an `art` request: a short prompt and the

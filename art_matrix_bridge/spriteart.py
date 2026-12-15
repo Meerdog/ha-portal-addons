@@ -342,14 +342,18 @@ class SpriteArt:
         image = {"aspectRatio": job["ratio"]}
         if job["model"] != "gemini-2.5-flash-image":
             image["imageSize"] = job["size"]
-        shapes = [  # the API's newer shape first, then the v1beta one it replaced
-            ("v1", {"responseModalities": ["IMAGE"], "responseFormat": {"image": image}}),
+        shapes = [  # v1beta's imageConfig takes plain "21:9" and "512"; v1's responseFormat
+            # wants its own enum values (it said 400 Invalid value to strings on Dec 15)
             ("v1beta", {"responseModalities": ["IMAGE"], "imageConfig": image}),
+            ("v1", {"responseModalities": ["IMAGE"], "responseFormat": {"image": image}}),
         ]
-        if self.shape == "v1beta":
+        if self.shape == "v1":
             shapes.reverse()
+        if "imageSize" in image:   # last try: let the model pick its own size
+            shapes.append(("v1beta", {"responseModalities": ["IMAGE"],
+                                      "imageConfig": {"aspectRatio": image["aspectRatio"]}}))
         last = ""
-        for version, gen in shapes:
+        for n, (version, gen) in enumerate(shapes):
             body = {"contents": [{"parts": parts}], "generationConfig": gen}
             url = f"{API}/{version}/models/{job['model']}:generateContent"
             for attempt in range(3):
@@ -370,9 +374,9 @@ class SpriteArt:
                     last = f"Gemini said {status}: {msg}"
                     await asyncio.sleep(5 * (attempt + 1))
                     continue
-                if status in (400, 404) and version == "v1" and ("Unknown name" in msg or "Invalid JSON" in msg
-                                                                 or "not found" in msg.lower()):
-                    last = msg
+                if (status in (400, 404) and n < len(shapes) - 1
+                        and any(w in msg for w in ("Unknown name", "Invalid JSON", "Invalid value", "not found"))):
+                    last = f"Gemini said {status}: {msg}"
                     break          # try the other request shape
                 raise ArtError(self.explain(status, msg))
         raise ArtError(last or "Gemini didn't answer")
