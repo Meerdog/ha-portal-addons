@@ -78,3 +78,42 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 Stop the local add-on first, then copy its Configuration options and its Network port
 (the frame's endpoint, 8099/tcp by default) into this one before starting it. The history
 log is in the share folder, so it carries on where it left off.
+
+## Sprite art (Gemini)
+Pixel-art sprites from Google's image models, for frame scenes. Claude asks for them through
+Home Assistant, so nothing has to be copied between chats.
+
+**Setting up:** make an API key in Google AI Studio (aistudio.google.com, Get API key), turn on
+billing for its project (image models have no free tier: roughly 5 to 7 cents a picture with the
+default model), and paste the key into `gemini_api_key` on this add-on's Configuration tab.
+`art_daily_limit` caps pictures a day (30 by default).
+
+**Asking for a sprite** (Developer tools > Actions, an automation, or Claude):
+
+```yaml
+action: hassio.app_stdin
+data:
+  app: <this add-on's slug, e.g. c19af449_art_matrix_bridge>
+  input:
+    art:
+      id: container-ship-big        # optional; letters, digits, dashes
+      prompt: a large container ship, side view, bow to the left, stacked red, blue and green containers
+      width: 48                     # LEDs
+      height: 16
+      colours: 12                   # most colours in the sprite (2-64), or palette: ["#1e2a3c", ...]
+      align: bottom                 # center (default), bottom or top
+      variants: 2                   # pictures to ask for (1-4), each charged
+      min_level: 32                 # lift colours darker than this so the LED lights (0 = off)
+      reference_png: <base64 PNG>   # optional true-size sprite whose style to match
+```
+
+Other fields: `style` (extra words for the prompt), `model`, `size` (512, 1K, 2K or 4K; 512 for
+sprites up to 64 LEDs, 1K above), `raw_prompt: true` (send `prompt` as is), `despeckle: false`.
+`{art: {redo: <id>, width: 32, height: 12}}` fits the same pictures again for free;
+`{art: {get: <id>, variant: 2, preview: 128}}` puts a job back on the sensor with a bigger look at
+one of the model's pictures.
+
+`sensor.art_matrix_art` is `working`, `ready` or `error`, with the job's `id`, `message` and
+`variants`: each has `sprite_png` (the true-size sprite, base64 PNG) and `raw_preview_png` (a
+small look at the model's picture). Files are in /share/art_matrix/sprites/<id>/.
+

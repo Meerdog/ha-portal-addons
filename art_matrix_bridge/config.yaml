@@ -1,5 +1,5 @@
 name: Art Matrix Bridge
-version: "0.9.25"
+version: "0.9.26"
 slug: art_matrix_bridge
 description: Sends the WiiM's album art to the Pimoroni Art Matrix as a 128x128 image, the moment it changes.
 arch: [amd64, aarch64]
@@ -7,6 +7,7 @@ init: false
 startup: application
 boot: auto
 homeassistant_api: true
+stdin: true
 ingress: true
 ingress_port: 8100
 panel_icon: mdi:image-frame
@@ -57,6 +58,9 @@ options:
   alert_urgent_wakes_screen: true
   artist_photos: true
   lyrics: true
+  gemini_api_key: ""
+  art_model: gemini-3.1-flash-image
+  art_daily_limit: 30
 schema:
   media_player: str
   position_player: str?
@@ -98,3 +102,6 @@ schema:
   alert_urgent_wakes_screen: bool?
   artist_photos: bool?
   lyrics: bool?
+  gemini_api_key: password?
+  art_model: list(gemini-3.1-flash-image|gemini-3-pro-image|gemini-2.5-flash-image|gemini-3.1-flash-lite-image)?
+  art_daily_limit: int(1,500)?

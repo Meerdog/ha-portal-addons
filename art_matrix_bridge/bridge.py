@@ -84,6 +84,7 @@ import tune
 from controls import Controls, HaLink, friendly, spawn
 from mbta import Mbta
 from ships import Ships
+from spriteart import SpriteArt
 from photos import PhotoLibrary
 from updates import PluginStore, UploadError, unpack
 from weather import Weather
@@ -101,7 +102,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.25"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.26"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -217,6 +218,9 @@ def load_options():
         "alert_urgent_wakes_screen": True,
         "artist_photos": True,
         "lyrics": True,
+        "gemini_api_key": "",
+        "art_model": "gemini-3.1-flash-image",
+        "art_daily_limit": 30,
     }
     try:
         with open(OPTIONS_PATH) as f:
@@ -456,6 +460,7 @@ class Bridge:
         self.mbta = Mbta(session, OPT.get("mbta_api_key") or "")
         self.ships = Ships(session, OPT.get("ships", True) is not False, OPT.get("ships_contact") or "",
                            ADDON_VERSION)
+        self.art = SpriteArt(OPT, self.post_state)
         self.weather = Weather(session, SUPERVISOR, TOKEN, OPT.get("weather_entity") or "",
                                OPT.get("weather_alerts", True) is not False)
         self.weather.map = RadarMap(session, self.weather, OPT.get("weather_map", True) is not False)
@@ -1865,6 +1870,7 @@ class Bridge:
                        "skipped": len(self.photos.failed), "keys": listing[:24]},
             "mbta": self.mbta.summary(),
             "ships": self.ships.summary(),
+            "art": self.art.summary(),
             "weather": self.weather.summary(),
             "sky": self.sky.summary(),
             "auto": self.auto.summary(),
@@ -2063,6 +2069,8 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <h2>Harbor mode</h2>
   <p id=ships class=muted>Starting. Ships in Boston Harbor from Open Waters AIS, asked once a minute (every 30 s while the frame shows the mode) and kept for 6 hours (2 days for big ships) for the time lapse and replay.</p>
   <hr>
+  <h2>Sprite art</h2>
+  <p id=art class=muted>Pixel-art sprites from Gemini, asked for through Home Assistant (see the add-on's Documentation tab).</p>
   <h2>Weather mode</h2>
   <p id=wx class=muted>Not used yet. The frame's pages read the weather entity only while this mode shows (the history log below reads it every 10 minutes).</p>
   <hr>
@@ -2173,6 +2181,10 @@ async function refresh(){
     const m=s.mbta;
     if(m.frame_asked_s_ago!==null)$('mbta').textContent=(m.status==='ok'?`${m.trains} trains, updated ${ago(m.updated_s_ago)}`:m.status)
       +`. MBTA calls in the last minute: ${m.calls_last_minute} (limit 20 without a key).`;
+    const ar=s.art;
+    if(ar)$('art').textContent=(ar.key?`Gemini key set, model ${ar.model}.`:'No Gemini key yet: paste it into gemini_api_key on the Configuration tab.')
+      +` Pictures today: ${ar.pictures_today} of ${ar.daily_limit} (about $${(ar.dollars_today||0).toFixed(2)}).`
+      +(ar.id?` Last job: ${ar.id}, ${ar.state}${ar.message?': '+ar.message:''}`:'');
     const sh=s.ships;
     if(sh)$('ships').textContent=(sh.status==='ok'?`${sh.ships} ships in the harbor (${sh.big} big ones), updated ${ago(sh.updated_s_ago)}`:sh.status)
       +`. Open Waters calls in the last minute: ${sh.calls_last_minute} (limit 120).`;
@@ -2475,6 +2487,8 @@ async def main():
     spawn(bridge.history.run())
     spawn(bridge.ships.run())
     spawn(bridge.schedule.run())
+    spawn(bridge.art.run())
+    spawn(bridge.art.read_input())
     await bridge.watch_home_assistant()
 
 

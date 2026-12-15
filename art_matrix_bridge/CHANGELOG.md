@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.26
+- Sprite art from Google's image models, without the chat back and forth. Ask through Home
+  Assistant (`hassio.app_stdin` to this add-on with an `art` request: a short prompt and the
+  sprite's size in LEDs). The add-on asks Gemini for one picture per variant on a flat magenta
+  background, then shrinks it onto the exact grid: background keyed out, subject cropped and
+  fitted, each LED the colour most of its patch shows, a small palette (or one you give), colours
+  too dark to light an LED lifted to a dim shade, lone stray pixels removed. Results go on
+  `sensor.art_matrix_art` (true-size PNGs in base64, small enough to read back) and in
+  /share/art_matrix/sprites/<id>/ (the model's picture, the sprite, an 8x look).
+  `redo` fits a job's pictures again at another size or palette without a new picture.
+- New options: `gemini_api_key` (a password field; never logged or shown), `art_model`
+  (default gemini-3.1-flash-image) and `art_daily_limit` (default 30 pictures a day).
+  Gemini's image models have no free tier, so the key's Google Cloud project needs billing on.
+  The sidebar page shows whether a key is set and today's pictures and rough cost.
+- The add-on now takes input (`stdin: true`), for these requests.
 ## 0.9.25
 - Ship of the day: the card also comes as rows in a fixed order (Type, Size, Built, Flag,
   Here, To, Seen, then Line and Tons when known; blank where unknown), so frame release 39's
