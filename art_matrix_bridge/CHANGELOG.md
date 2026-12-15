@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.33
+
+- Birds: a new lineup picture (/birds/lineup.png) with yesterday's birds side by side, larger than on the map, for Birds 0.5.0.
+- Birds: the bird of the day page leaves room for a "Bird of the Day" title, and its glow is brighter and wider so it still shows with the frame turned down.
+
 ## 0.9.32
 - Birds mode: the bird of the day sits in the same soft dusk-blue glow as the Bird gallery,
   and a small yellow star marks where it was seen on the little map. The page's words start

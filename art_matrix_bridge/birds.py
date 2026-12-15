@@ -422,7 +422,8 @@ def star(im, cx, cy, rgb=STAR_RGB):
             px[x, y] = rgb + (255,)
 
 
-def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, right=None):
+def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, right=None, lit=None,
+         ceiling=0):
     """The soft dusk-blue oval the gallery uses, drawn into im round box=(x0, y0, x1, y1),
     kept above top and between left and right."""
     glow_rgb = glow_rgb or GALLERY_GLOW
@@ -435,8 +436,8 @@ def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, rig
     h = (box[3] - box[1]) / 2 + pad
     m = max(w, h)
     rx = max(4, min((w + m) / 2, cx - left, right - cx))
-    ry = max(4, min((h + m) / 2, cy, top - cy))
-    lo = LIT / min(glow_rgb)
+    ry = max(4, min((h + m) / 2, cy - ceiling, top - cy))
+    lo = (lit or LIT) / min(glow_rgb)
     px = im.load()
     for y in range(max(0, int(cy - ry)), min(im.height, int(cy + ry) + 1)):
         for x in range(max(0, int(cx - rx)), min(n, int(cx + rx) + 1)):
@@ -451,19 +452,27 @@ def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, rig
 
 def compose_card(base_small, b, hero, n=128):
     """The bird of the day page's picture: the bird big in a soft glow, a small map with a
-    yellow star where it was seen. Words are drawn by the frame itself, below y=CARD_TEXT_Y."""
+    yellow star where it was seen. Words are drawn by the frame itself: the title "Bird of the
+    Day" above (0.9.33, at CARD_TITLE_Y) and the name and details below y=CARD_TEXT_Y."""
     im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
     inset = base_small.convert("RGBA")
-    ix, iy = n - inset.width - 2, 2
+    top = CARD_HERO_TOP
+    ix, iy = n - inset.width - 2, top
     if hero.width < 40:                  # only a small picture so far: show it larger, crisp
         k = max(1, min(4, 56 // max(hero.width, hero.height)))
         hero = hero.resize((hero.width * k, hero.height * k), Image.NEAREST)
+    room = CARD_TEXT_Y - 2 - top
+    if hero.height > room:
+        hero = hero.copy()
+        hero.thumbnail((hero.width, room), Image.LANCZOS)
+        hero.putalpha(hero.getchannel("A").point(lambda v: 255 if v > 110 else 0))
     hx = max(2, (ix - 2 - hero.width) // 2) if hero.width <= ix - 4 else (n - hero.width) // 2
-    hy = max(10, CARD_TEXT_Y - 2 - hero.height)
+    hy = max(top, CARD_TEXT_Y - 2 - hero.height)
     bb = hero.getchannel("A").getbbox()
     if bb:
         glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 2,
-             right=ix - 2 if hero.width <= ix - 4 else None, pad=8)
+             right=ix - 2 if hero.width <= ix - 4 else None, pad=11, peak=CARD_GLOW_PEAK,
+             lit=CARD_GLOW_LIT, ceiling=top - 2)
     im.alpha_composite(inset, (ix, iy))
     s = inset.width / 128
     cx, cy = birds_map.px(b["lat"], b["lng"])
@@ -473,6 +482,10 @@ def compose_card(base_small, b, hero, n=128):
 
 
 CARD_TEXT_Y = 76      # 0.9.32: room for larger words
+CARD_TITLE_Y = 2      # 0.9.33: the frame writes "Bird of the Day" here, across the top
+CARD_HERO_TOP = 14    # the bird and the small map start below the title
+CARD_GLOW_PEAK = 150  # 0.9.33: brighter than the gallery's, so it still shows with the frame turned down
+CARD_GLOW_LIT = 90    # the faintest glow drawn: about what still lights at 70% brightness
 GALLERY_TEXT_Y = 106     # the gallery's words start here; the bird sits above
 
 
@@ -532,6 +545,46 @@ def compose_gallery(hero, n=128, top=GALLERY_TEXT_Y - 2, glow=GALLERY_GLOW, peak
 
 
 INSET = 38
+LINEUP = 6            # 0.9.33: yesterday's birds side by side, larger than on the map
+LINEUP_TOP = 2
+LINEUP_ROW = 54       # each row's height; the frame writes the picked-out bird's name below both rows
+LINEUP_TEXT_Y = 109
+
+
+def lineup_picture(p, w, h):
+    """A bird's big picture brought down to fit w x h, smooth, with a hard edge (the panel has
+    no half-lit pixels to spare)."""
+    bb = p.getchannel("A").getbbox()
+    if bb:
+        p = p.crop(bb)
+    k = min(w / p.width, h / p.height, 1.0)
+    if k < 1:
+        p = p.resize((max(1, round(p.width * k)), max(1, round(p.height * k))), Image.LANCZOS)
+        p.putalpha(p.getchannel("A").point(lambda v: 255 if v > 110 else 0))
+    return p
+
+
+def compose_lineup(pics, n=128):
+    """Up to six birds in two rows of three, each standing on the bottom of its cell; returns
+    (picture, [(x, y, w, h)]) with each bird's box."""
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
+    k = len(pics)
+    rows = [pics[:3], pics[3:]] if k > 3 else [pics]
+    if k == 4:
+        rows = [pics[:2], pics[2:]]
+    elif k == 5:
+        rows = [pics[:3], pics[3:]]
+    boxes = []
+    for r, row in enumerate(rows):
+        cw = n // 3 if len(row) >= 3 else (44 if len(row) == 2 else 60)
+        x_left = (n - cw * len(row)) // 2
+        y_top = LINEUP_TOP + r * LINEUP_ROW if len(rows) == 2 else LINEUP_TOP + LINEUP_ROW // 2
+        for c, p in enumerate(row):
+            x = x_left + c * cw + (cw - p.width) // 2
+            y = y_top + LINEUP_ROW - 3 - p.height
+            im.alpha_composite(p, (x, y))
+            boxes.append((x, y, p.width, p.height))
+    return im.convert("RGB"), boxes
 
 
 def png(im):
@@ -565,6 +618,7 @@ class Birds:
         self.chosen = []
         self.map_png = None
         self.card_png = None
+        self.lineup_png = None
         self.art_sig = None
         self.gallery_cache = {}
         self.fetched_at = 0.0
@@ -721,6 +775,28 @@ class Birds:
                 hero = art_for(self.pick, "map", self.sprites) or silhouette(self.pick["family"],
                                                                                   self.pick["notable"])
             self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero))
+        self.lineup_png = None
+        line = self.chosen if len(self.chosen) <= LINEUP else [b for b in self.chosen if b is not self.pick]
+        line = line[:LINEUP]
+        for b in self.chosen:
+            b["lbox"] = None
+        if line:
+            lpics = []
+            for b in line:
+                p = art_for(b, "big", self.sprites)
+                if p is None:
+                    p = art_for(b, "map", self.sprites)
+                    if p is not None:
+                        k = max(1, min(3, 36 // max(p.width, p.height)))
+                        p = p.resize((p.width * k, p.height * k), Image.NEAREST)
+                if p is None:
+                    p = silhouette(b["family"], b["notable"])
+                    p = p.resize((p.width * 3, p.height * 3), Image.NEAREST)
+                lpics.append(lineup_picture(p, 40, LINEUP_ROW - 6))
+            im, lboxes = compose_lineup(lpics)
+            for b, box in zip(line, lboxes):
+                b["lbox"] = list(box)
+            self.lineup_png = png(im)
         self.art_sig = sig
 
     # -- loop
@@ -772,11 +848,12 @@ class Birds:
         self.draw() if self.chosen else None
         return {"status": self.status, "day": self.day, "map_source": self.map.source,
                 "birds": [{k: b.get(k) for k in ("code", "name", "where", "notable", "count", "lists", "box",
-                                                  "art", "first")} for b in self.chosen],
+                                                  "art", "first", "lbox")} for b in self.chosen],
                 "pick": None if not self.pick else {k: self.pick.get(k) for k in
                                                      ("code", "name", "sci", "where", "notable", "count", "lists",
                                                       "first", "big_art")},
-                "text_y": CARD_TEXT_Y, "credit": "eBird", "train": self.train,
+                "text_y": CARD_TEXT_Y, "title_y": CARD_TITLE_Y, "lineup_text_y": LINEUP_TEXT_Y,
+                "credit": "eBird", "train": self.train,
                 "v": abs(hash(self.art_sig)) % 100000 if self.art_sig else 0}
 
     # -- the gallery: every bird with a picture, one at a time

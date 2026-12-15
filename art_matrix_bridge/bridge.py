@@ -103,7 +103,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.32"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.33"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -1671,7 +1671,8 @@ class Bridge:
         if not self.authorised(request):
             return web.Response(status=403)
         self.birds.draw() if self.birds.chosen else None
-        body = self.birds.map_png if request.match_info["which"] == "map" else self.birds.card_png
+        body = {"map": self.birds.map_png, "card": self.birds.card_png,
+                "lineup": self.birds.lineup_png}.get(request.match_info["which"])
         if body is None:
             return web.Response(status=404)
         return web.Response(body=body, content_type="image/png", headers={"Cache-Control": "no-store"})
@@ -2483,7 +2484,7 @@ async def main():
     app.router.add_get("/mbta", bridge.handle_mbta)
     app.router.add_get("/ships", bridge.handle_ships)
     app.router.add_get("/birds", bridge.handle_birds)
-    app.router.add_get("/birds/{which:map|card}.png", bridge.handle_birds_picture)
+    app.router.add_get("/birds/{which:map|card|lineup}.png", bridge.handle_birds_picture)
     app.router.add_get("/birds/gallery", bridge.handle_birds_gallery)
     app.router.add_get("/birds/gallery/{code}.png", bridge.handle_birds_gallery_picture)
     app.router.add_get("/ships/lapse", bridge.handle_ships_lapse)
