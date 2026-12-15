@@ -49,7 +49,7 @@ import random
 import time
 
 import aiohttp
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 import birds_map
 
@@ -387,32 +387,92 @@ def compose_map(base, birds, pics):
         if b["notable"]:
             _ring(d, x + w / 2 - 0.5, y + h / 2 - 0.5, w / 2 + 3, h / 2 + 3, GOLD, 22)
     for p, (x, y, w, h) in zip(pics, boxes):
-        im.alpha_composite(p, (x, y))
+        im.alpha_composite(outlined(p), (x - 1, y - 1))
     return im.convert("RGB"), boxes
 
 
+def outlined(p):
+    """The picture with a one-pixel dark edge round it (0.9.32), so a pale bird stands apart
+    from water or grass: on the panel the edge is unlit LEDs."""
+    a = p.getchannel("A").point(lambda v: 255 if v > 100 else 0)
+    big = Image.new("L", (p.width + 2, p.height + 2), 0)
+    big.paste(a, (1, 1))
+    edge = big.filter(ImageFilter.MaxFilter(3))
+    out = Image.new("RGBA", big.size, (0, 0, 0, 0))
+    out.paste(Image.new("RGBA", big.size, (0, 0, 0, 255)), (0, 0), edge)
+    out.alpha_composite(p, (1, 1))
+    return out
+
+
+STAR = ("..#..", "#####", ".###.", ".#.#.", "#...#")
+STAR_RGB = (255, 215, 40)
+
+
+def star(im, cx, cy, rgb=STAR_RGB):
+    """A five-pointed star, five pixels across, on a dark edge so it shows on any map."""
+    px = im.load()
+    pts = [(cx - 2 + x, cy - 2 + y) for y, row in enumerate(STAR) for x, c in enumerate(row) if c == "#"]
+    for x, y in pts:
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if 0 <= x + dx < im.width and 0 <= y + dy < im.height and (x + dx, y + dy) not in pts:
+                    px[x + dx, y + dy] = (0, 0, 0, 255)
+    for x, y in pts:
+        if 0 <= x < im.width and 0 <= y < im.height:
+            px[x, y] = rgb + (255,)
+
+
+def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, right=None):
+    """The soft dusk-blue oval the gallery uses, drawn into im round box=(x0, y0, x1, y1),
+    kept above top and between left and right."""
+    glow_rgb = glow_rgb or GALLERY_GLOW
+    peak = peak or GALLERY_PEAK
+    n = im.width
+    right = n if right is None else right
+    cx = (box[0] + box[2]) / 2
+    cy = (box[1] + box[3]) / 2
+    w = (box[2] - box[0]) / 2 + pad
+    h = (box[3] - box[1]) / 2 + pad
+    m = max(w, h)
+    rx = max(4, min((w + m) / 2, cx - left, right - cx))
+    ry = max(4, min((h + m) / 2, cy, top - cy))
+    lo = LIT / min(glow_rgb)
+    px = im.load()
+    for y in range(max(0, int(cy - ry)), min(im.height, int(cy + ry) + 1)):
+        for x in range(max(0, int(cx - rx)), min(n, int(cx + rx) + 1)):
+            d = math.hypot((x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry)
+            if d >= 1:
+                continue
+            v = peak - (peak - lo) * min(d / inner, 1) ** 1.4
+            if d > inner and BAYER4[y % 4][x % 4] / 16 >= (1 - (d - inner) / (1 - inner)) ** 1.3:
+                continue
+            px[x, y] = (int(glow_rgb[0] * v), int(glow_rgb[1] * v), int(glow_rgb[2] * v), 255)
+
+
 def compose_card(base_small, b, hero, n=128):
-    """The bird of the day page's picture: the bird big, a small map with a pin.
-    Words are drawn by the frame itself, below y=CARD_TEXT_Y."""
+    """The bird of the day page's picture: the bird big in a soft glow, a small map with a
+    yellow star where it was seen. Words are drawn by the frame itself, below y=CARD_TEXT_Y."""
     im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
     inset = base_small.convert("RGBA")
     ix, iy = n - inset.width - 2, 2
-    im.alpha_composite(inset, (ix, iy))
-    s = inset.width / 128
-    cx, cy = birds_map.px(b["lat"], b["lng"])
-    d = ImageDraw.Draw(im)
-    pxl, pyl = round(ix + cx * s), round(iy + cy * s)
-    d.rectangle((pxl - 1, pyl - 1, pxl + 1, pyl + 1), fill=GOLD if b["notable"] else (240, 240, 230))
     if hero.width < 40:                  # only a small picture so far: show it larger, crisp
         k = max(1, min(4, 56 // max(hero.width, hero.height)))
         hero = hero.resize((hero.width * k, hero.height * k), Image.NEAREST)
     hx = max(2, (ix - 2 - hero.width) // 2) if hero.width <= ix - 4 else (n - hero.width) // 2
     hy = max(10, CARD_TEXT_Y - 2 - hero.height)
+    bb = hero.getchannel("A").getbbox()
+    if bb:
+        glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 2,
+             right=ix - 2 if hero.width <= ix - 4 else None, pad=8)
+    im.alpha_composite(inset, (ix, iy))
+    s = inset.width / 128
+    cx, cy = birds_map.px(b["lat"], b["lng"])
+    star(im, round(ix + cx * s), round(iy + cy * s))
     im.alpha_composite(hero, (hx, hy))
     return im.convert("RGB")
 
 
-CARD_TEXT_Y = 82
+CARD_TEXT_Y = 76      # 0.9.32: room for larger words
 GALLERY_TEXT_Y = 106     # the gallery's words start here; the bird sits above
 
 

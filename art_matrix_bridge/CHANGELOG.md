@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.32
+- Birds mode: the bird of the day sits in the same soft dusk-blue glow as the Bird gallery,
+  and a small yellow star marks where it was seen on the little map. The page's words start
+  a little higher (y 76) to make room for the larger words in Birds 0.4.0.
+- Every bird on the map has a one-pixel dark edge, so a pale bird (a gull on the pond)
+  stands apart from the water and grass.
+
 ## 0.9.31
 - Bird gallery: each bird now sits in a soft oval of dusk-blue light that fades out to
   black, so its edges and dark outline read clearly (a crow no longer disappears into the
