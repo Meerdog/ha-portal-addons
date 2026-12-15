@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.30
+- Birds mode: a calmer map so the birds stand out. Fewer, dimmer house roofs in one quiet
+  colour family and no lit windows, quieter streets, a gentle park texture with no headstones
+  or corridor strip, tiny scraps of green left out, fewer ripples on the pond, and a thin
+  Orange Line with single-dot stations. White Stadium is a bigger, brighter white bowl, and
+  a zebra joins the zoo's giraffe. The golf course stays as it was.
+- Bird pictures for every bird that's regular in the map's area: 98 new or redone
+  bird-of-the-day portraits (113 in all, from the Arboretum's checklist and Jamaica Pond's
+  waterfowl, American Black Duck among them) and small map birds to match, each checked.
+- Bird gallery mode (frame plugin nate_birdart, release 46): the bird pictures one at a
+  time with their names, yesterday's birds first. New: `/birds/gallery`,
+  `/birds/gallery/<code>.png`.
+- Sprite art: the cleanup that takes out the magenta background no longer erases bright
+  red. Pure reds (a cardinal, a scarlet tanager, a red-winged blackbird's shoulder) used to
+  count as magenta fringe and went see-through.
+
 ## 0.9.29
 - Birds mode: a fuller Jamaica Plain map. Rows of little house roofs between the parks, the
   Southwest Corridor's green strip under a wider Orange Line with Jackson Sq, Stony Brook,

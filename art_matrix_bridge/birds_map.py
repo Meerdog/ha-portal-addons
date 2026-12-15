@@ -27,21 +27,21 @@ SIZE = 128
 OVERPASS = "https://overpass-api.de/api/interpreter"
 
 BG = (0, 0, 0)
-PARK = (0, 78, 24)
-PARK2 = (18, 112, 38)            # tree tops
+PARK = (0, 70, 22)
+PARK2 = (8, 88, 30)              # a few tree tops, just lighter
 PARK3 = (0, 52, 18)              # shade between the trees
 WATER = (8, 56, 140)
 DEEP = (6, 44, 124)
 SHORE = (50, 120, 200)
 RIPPLE = (90, 160, 225)
-STREET = (118, 104, 92)
+STREET = (78, 70, 64)           # 0.9.30: quieter, still just lit
 SIDE = (34, 30, 30)              # side streets
 ORANGE = (255, 122, 12)
 ORANGE_DK = (165, 60, 0)
 STOP = (255, 236, 200)
 CORRIDOR = (0, 92, 28)           # the Southwest Corridor's green strip
 # the houses of JP: dim roofs, a few warm windows
-ROOFS = ((112, 58, 42), (72, 76, 100), (112, 92, 44), (96, 54, 76), (66, 92, 76))
+ROOFS = ((70, 50, 44), (56, 58, 70), (70, 62, 46))   # 0.9.30: one quiet family of roofs
 WINDOW = (215, 160, 60)
 STONE = (132, 134, 138)             # headstones in Forest Hills Cemetery
 FAIRWAY = (44, 150, 52)          # the golf course in Franklin Park
@@ -220,6 +220,13 @@ def _h(x, y, salt=0):
     return (v ^ (v >> 16)) & 0xffff
 
 
+def _area(ring):
+    a = 0.0
+    for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+        a += x0 * y1 - x1 * y0
+    return abs(a) / 2
+
+
 def _inside(ring, x, y):
     c = False
     j = len(ring) - 1
@@ -244,8 +251,8 @@ def render(feat, n=SIZE, streets=True):
     pix = im.load()
     line = [px(*p) for p in ORANGE_LINE]
     if full:
-        # the houses: little 2x2 roofs on 3x3 lots, each row of lots nudged a little so
-        # the blocks don't line up like a grid; a lit window here and there
+        # the houses: a light speckle of dim roofs, so the neighbourhood reads as
+        # neighbourhood without competing with the birds (0.9.30: calmer, no windows)
         for y in range(n):
             ly, oy = divmod(y, 3)
             shift = _h(ly, 7, 3) % 3
@@ -256,36 +263,26 @@ def render(feat, n=SIZE, streets=True):
                 if x >= 96 and y <= 8:
                     continue                                      # room for the date
                 h = _h(lx, ly)
-                if h % 20 < 11:
-                    c = ROOFS[(h >> 4) % len(ROOFS)]
-                    if oy == 0:                                   # the lit side of the roof
-                        c = tuple(min(255, v + 22) for v in c)
-                    if (h >> 9) % 11 == 0 and ox == 1 and oy == 1:
-                        c = WINDOW
-                    pix[x, y] = c
-        d.line(sc(line), fill=CORRIDOR, width=5)                  # the Southwest Corridor park
+                if h % 20 < 7:
+                    pix[x, y] = ROOFS[(h >> 4) % len(ROOFS)]
     if streets:
         for ln in feat.get("street", []) + feat.get("street2", []):
             d.line(sc(ln), fill=STREET, width=1)
     for ring in feat.get("park", []):
-        if len(ring) >= 3:
+        if len(ring) >= 3 and (not full or _area(ring) >= 8):     # no tiny scraps of green
             d.polygon(sc(ring), fill=PARK)
     for ring in feat.get("park_hole", []):
         if len(ring) >= 3:
             d.polygon(sc(ring), fill=BG)
-    cems = [sc(r) for r in feat.get("cemetery", []) if len(r) >= 3]
-    # trees: tops and shade, a little uneven; headstones in the cemetery
+    # trees: only a gentle, sparse texture (0.9.30)
     for y in range(n):
         for x in range(n):
             if pix[x, y] != PARK:
                 continue
             h = _h(x, y, 1)
-            if full and cems and x % 3 == 0 and y % 3 == 0 and h % 3 and any(_inside(r, x, y) for r in cems):
-                pix[x, y] = STONE                                 # headstones in rows
-                continue
-            if (x * 3 + y * 5) % 7 == 0 or (full and h % 11 == 0):
+            if full and h % 13 == 0:
                 pix[x, y] = PARK2
-            elif full and h % 9 == 0:
+            elif full and h % 17 == 0:
                 pix[x, y] = PARK3
     if full:
         for i, (la, lo) in enumerate(GOLF):                       # fairways, each to a green
@@ -308,17 +305,12 @@ def render(feat, n=SIZE, streets=True):
             for x in range(n):
                 if pix[x, y] == WATER and all(pix[min(n - 1, max(0, x + dx)), min(n - 1, max(0, y + dy))]
                                               in (WATER, DEEP) for dx, dy in ((2, 0), (-2, 0), (0, 2), (0, -2))):
-                    pix[x, y] = DEEP if _h(x, y, 2) % 23 else RIPPLE
-    # the Orange Line, and its stations
-    d.line(sc(line), fill=ORANGE_DK, width=max(1, round(3 * k)))
-    d.line(sc(line), fill=ORANGE, width=1)
+                    pix[x, y] = DEEP if _h(x, y, 2) % 71 else RIPPLE
+    # the Orange Line, one pixel wide, and its stations as single dots (0.9.30: quieter)
+    d.line(sc(line), fill=(205, 86, 10) if full else ORANGE, width=1)
     for lat, lng in STATIONS.values():
         x, y = (round(v * k) for v in px(lat, lng))
-        if full:
-            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
-                d.point((x + dx, y + dy), fill=STOP)
-        else:
-            d.point((x, y), fill=STOP)
+        d.point((x, y), fill=STOP)
     if full:
         _places(d, feat)
     return im
@@ -340,10 +332,13 @@ def _places(d, feat):
     d.line((x - 4, y - 2, x + 3, y - 2), fill=(110, 44, 30))           # the roof edge
     d.rectangle((x + 2, y - 5, x + 3, y - 3), fill=(165, 64, 40))      # the chimney
     d.line((x - 3, y, x - 1, y), fill=(255, 205, 90))                  # the sign
-    # White Stadium: a white bowl round a green pitch
+    # White Stadium: a bright white bowl round a green pitch with a white centre line
     x, y = P("stadium")
-    d.ellipse((x - 4, y - 3, x + 4, y + 3), fill=(40, 140, 50), outline=(205, 205, 200))
-    d.point((x, y), fill=(230, 230, 230))
+    d.ellipse((x - 6, y - 4, x + 6, y + 4), fill=(0, 0, 0))                 # a dark edge, so it stands off the park
+    d.ellipse((x - 5, y - 3, x + 5, y + 3), fill=(42, 150, 54), outline=(240, 240, 235))
+    d.line((x, y - 2, x, y + 2), fill=(225, 225, 220))
+    d.point((x - 5, y - 2), fill=(240, 240, 235))
+    d.point((x + 5, y + 2), fill=(240, 240, 235))
     # the zoo: a giraffe
     x, y = P("zoo")
     g, sp = (240, 180, 50), (150, 85, 20)
@@ -359,6 +354,17 @@ def _places(d, feat):
         for i, ch in enumerate(row):
             if ch != ".":
                 d.point((x - 2 + i, y - 6 + j), fill=g if ch == "g" else sp)
+    # and a zebra beside it, to the west (0.9.30)
+    w, st = (240, 240, 240), (80, 80, 84)
+    zeb = ["w.....",
+           "wwswsw",
+           ".swsws",
+           ".w..w.",
+           ".s..s."]
+    for j, row in enumerate(zeb):
+        for i, ch in enumerate(row):
+            if ch != ".":
+                d.point((x - 9 + i, y - 3 + j), fill=w if ch == "w" else st)
     # Peters Hill: the open grassy top
     x, y = P("summit")
     d.ellipse((x - 4, y - 3, x + 4, y + 3), fill=(52, 140, 52))

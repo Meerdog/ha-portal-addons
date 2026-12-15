@@ -103,7 +103,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.29"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.30"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -388,7 +388,7 @@ class ArtCache:
 # what the frame usually has, offered on the schedule page until it reports its own list
 USUAL_MODES = ["wiim_art", "nate_weather", "nate_mbta", "nate_photos", "nate_tessellate",
                "nate_metamorph", "nate_starmap", "nate_aquarium", "nate_zen", "nate_jungle",
-               "nate_train", "nate_station", "nate_harbor", "nate_birds"]
+               "nate_train", "nate_station", "nate_harbor", "nate_birds", "nate_birdart"]
 
 
 class Bridge:
@@ -1676,6 +1676,20 @@ class Bridge:
             return web.Response(status=404)
         return web.Response(body=body, content_type="image/png", headers={"Cache-Control": "no-store"})
 
+    async def handle_birds_gallery(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        return web.json_response(self.birds.gallery(), headers={"Cache-Control": "no-store"})
+
+    async def handle_birds_gallery_picture(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        body = await asyncio.get_running_loop().run_in_executor(
+            None, self.birds.gallery_png, request.match_info["code"])
+        if body is None:
+            return web.Response(status=404)
+        return web.Response(body=body, content_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
     # ---- weather ----------------------------------------------------------------
 
     async def handle_weather(self, request):
@@ -2470,6 +2484,8 @@ async def main():
     app.router.add_get("/ships", bridge.handle_ships)
     app.router.add_get("/birds", bridge.handle_birds)
     app.router.add_get("/birds/{which:map|card}.png", bridge.handle_birds_picture)
+    app.router.add_get("/birds/gallery", bridge.handle_birds_gallery)
+    app.router.add_get("/birds/gallery/{code}.png", bridge.handle_birds_gallery_picture)
     app.router.add_get("/ships/lapse", bridge.handle_ships_lapse)
     app.router.add_get("/weather", bridge.handle_weather)
     app.router.add_get("/weather/map.png", bridge.handle_weather_map)

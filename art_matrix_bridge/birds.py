@@ -1,4 +1,5 @@
-"""Yesterday's birds in Jamaica Plain, for the frame's Birds mode (Bridge 0.9.29).
+"""Yesterday's birds in Jamaica Plain, for the frame's Birds mode (Bridge 0.9.29), and the
+Bird gallery mode: every bird picture the add-on ships, one at a time (Bridge 0.9.30).
 
 Once a day, early in the morning, the add-on asks eBird (the Cornell Lab of
 Ornithology's birding database) what birders saw in the map's box the day
@@ -44,6 +45,7 @@ import json
 import logging
 import math
 import os
+import random
 import time
 
 import aiohttp
@@ -292,6 +294,31 @@ def silhouette(family, notable=False):
 BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "birdart")
 
 
+def _art_names():
+    try:
+        with open(os.path.join(BUNDLED, "names.json")) as f:
+            return {k.lower(): v for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+ART_NAMES = None
+
+
+def art_for(bird, which, sprites=SPRITES):
+    """art() by the bird's eBird code, then by its common name (bundled names.json), so a
+    picture still shows if eBird's code for a species differs from the file's name."""
+    global ART_NAMES
+    p = art(bird.get("code", ""), which, sprites)
+    if p is None and bird.get("name"):
+        if ART_NAMES is None:
+            ART_NAMES = _art_names()
+        alt = ART_NAMES.get(bird["name"].lower())
+        if alt and alt != bird.get("code"):
+            p = art(alt, which, sprites)
+    return p
+
+
 def art(code, which, sprites=SPRITES):
     """A bird's picture. A pick file in /share/.../bird-<code>-<which>/ wins (a redo you chose);
     then the hand-checked art that ships with the add-on; then any Gemini sprite in /share."""
@@ -386,6 +413,32 @@ def compose_card(base_small, b, hero, n=128):
 
 
 CARD_TEXT_Y = 82
+GALLERY_TEXT_Y = 106     # the gallery's words start here; the bird sits above
+
+
+def gallery_names():
+    """{code: common name} for every bird that ships with a big picture."""
+    try:
+        with open(os.path.join(BUNDLED, "names.json")) as f:
+            names = {v: k for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        names = {}
+    try:
+        files = os.listdir(BUNDLED)
+    except OSError:
+        files = []
+    return {f[:-8]: names.get(f[:-8], f[:-8]) for f in sorted(files) if f.endswith("-big.png")}
+
+
+def compose_gallery(hero, n=128):
+    """A gallery page's picture: the bird alone on black, crisp, centred above the words."""
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
+    room = GALLERY_TEXT_Y - 4
+    if hero.width > n - 4 or hero.height > room:
+        hero = hero.copy()
+        hero.thumbnail((n - 4, room), Image.NEAREST)
+    im.alpha_composite(hero, ((n - hero.width) // 2, 2 + (room - hero.height) * 2 // 3))   # sits a little low, near its name
+    return im.convert("RGB")
 INSET = 38
 
 
@@ -421,6 +474,7 @@ class Birds:
         self.map_png = None
         self.card_png = None
         self.art_sig = None
+        self.gallery_cache = {}
         self.fetched_at = 0.0
         self.calls = 0
         self.names = self._read("names.json", {})
@@ -559,7 +613,7 @@ class Birds:
         base = self.map.picture()
         pics = []
         for b in self.chosen:
-            p = art(b["code"], "map", self.sprites)
+            p = art_for(b, "map", self.sprites)
             if p is not None and (p.width > 24 or p.height > 20):
                 p.thumbnail((24, 20), Image.NEAREST)
             pics.append(p if p is not None else silhouette(b["family"], b["notable"]))
@@ -569,10 +623,10 @@ class Birds:
             b["box"] = list(box)
         self.map_png = png(im)
         if self.pick:
-            hero = art(self.pick["code"], "big", self.sprites)
+            hero = art_for(self.pick, "big", self.sprites)
             self.pick["big_art"] = hero is not None
             if hero is None:
-                hero = art(self.pick["code"], "map", self.sprites) or silhouette(self.pick["family"],
+                hero = art_for(self.pick, "map", self.sprites) or silhouette(self.pick["family"],
                                                                                   self.pick["notable"])
             self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero))
         self.art_sig = sig
@@ -632,6 +686,45 @@ class Birds:
                                                       "first", "big_art")},
                 "text_y": CARD_TEXT_Y, "credit": "eBird", "train": self.train,
                 "v": abs(hash(self.art_sig)) % 100000 if self.art_sig else 0}
+
+    # -- the gallery: every bird with a picture, one at a time
+    def gallery(self, today=None):
+        """The gallery's birds in today's order: yesterday's birds first, then the rest in an
+        order that changes each day. Each with when it was last seen here, from the log."""
+        names = gallery_names()
+        days = sorted(d for d in self.log if d != "_")
+        last, count = {}, {}
+        for d in days:
+            for c in self.log[d]:
+                last[c] = d
+                count[c] = count.get(c, 0) + 1
+        newest = days[-1] if days else None
+        today = today or (self.yesterday()[1].date().isoformat())
+        rest = sorted(names)
+        random.Random(today).shuffle(rest)
+        first = [c for c in (self.log.get(newest) or []) if c in names] if newest else []
+        order = first + [c for c in rest if c not in first]
+        sig = abs(hash((today, tuple(order), tuple(sorted(last.items()))))) % 100000
+        return {"day": newest, "v": sig, "text_y": GALLERY_TEXT_Y,
+                "birds": [{"code": c, "name": names[c], "seen": last.get(c), "days": count.get(c, 0)}
+                          for c in order]}
+
+    def gallery_png(self, code):
+        code = (code or "").lower()
+        if code not in gallery_names():
+            return None
+        hero = art(code, "big", self.sprites)
+        if hero is None:
+            return None
+        key = (code, os.path.getmtime(os.path.join(BUNDLED, f"{code}-big.png")))
+        got = self.gallery_cache.get(code)
+        if got and got[0] == key:
+            return got[1]
+        body = png(compose_gallery(hero))
+        if len(self.gallery_cache) > 40:
+            self.gallery_cache.clear()
+        self.gallery_cache[code] = (key, body)
+        return body
 
     def summary(self):
         need = [f"bird-{b['code']}-map" for b in self.chosen if not b.get("art")]

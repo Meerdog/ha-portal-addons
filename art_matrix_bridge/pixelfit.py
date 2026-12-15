@@ -62,12 +62,13 @@ def key_mask(im, bg, tolerance=KEY_TOLERANCE):
     total = ImageChops.add(ImageChops.add(r.point(lambda v: v // 3), g.point(lambda v: v // 3)),
                            b.point(lambda v: v // 3))      # (dR+dG+dB)/3, 0..255
     mask = total.point(lambda v: 255 if v * 3 > tolerance else 0)
-    # pinkish fringe: a blend of magenta and the subject, brighter red+blue than green
+    # pinkish fringe: a blend of magenta and the subject, where red AND blue both stand well above
+    # green. (Before 0.9.30 this used the average of red and blue, which also caught pure bright
+    # red, so a cardinal's or tanager's red body was keyed out as background.)
     if bg[0] > 180 and bg[2] > 180 and bg[1] < 90:
         rr, gg, bb = im.split()
-        fringe = ImageChops.subtract(ImageChops.add(rr.point(lambda v: v // 2), bb.point(lambda v: v // 2)),
-                                     gg)                     # (R+B)/2 - G
-        fringe = fringe.point(lambda v: 255 if v > 110 else 0)
+        fringe = ImageChops.subtract(ImageChops.darker(rr, bb), gg)   # min(R, B) - G
+        fringe = fringe.point(lambda v: 255 if v > 80 else 0)
         mask = ImageChops.subtract(mask, fringe)
     # drop specks (JPEG noise, stray marks) before finding the subject's box
     return mask.filter(ImageFilter.MedianFilter(3))
@@ -195,6 +196,7 @@ def fit(raw, width, height, colours=16, palette=None, align="center", min_level=
             else:
                 s[0] += 1; s[1] += c[0]; s[2] += c[1]; s[3] += c[2]
     cells = {}
+    pink_bg = bg[0] > 180 and bg[2] > 180 and bg[1] < 90
     for ty in range(h):
         for tx in range(w):
             if cov[tx, ty] < threshold * 255:
@@ -203,7 +205,10 @@ def fit(raw, width, height, colours=16, palette=None, align="center", min_level=
             if not v:
                 continue
             n, r, g, b = max(v.values(), key=lambda s: s[0])
-            cells[(ox + tx, oy + ty)] = (round(r / n), round(g / n), round(b / n))
+            c = (round(r / n), round(g / n), round(b / n))
+            if pink_bg and min(c[0], c[2]) - c[1] > 80:
+                continue                    # an edge LED that is mostly magenta fringe
+            cells[(ox + tx, oy + ty)] = c
 
     # palette: snap to the one given, or the picture's own main colours
     if palette:

@@ -93,7 +93,15 @@ in /share/art_matrix/birds, so after a month "unusual" means unusual for this pa
 Bird pictures come from sprite art jobs with fixed names: `bird-<eBird species code>-map`
 (16x14 LEDs) and `bird-<eBird species code>-big` (about 80x64). The Birds line on this
 add-on's page lists the birds still without a picture. A `pick` file holding a number picks
-that variant.
+that variant. The add-on ships checked pictures for 113 birds: everything that's regular in
+the map's area, from the Arboretum's checklist and Jamaica Pond's waterfowl.
+
+## Bird gallery mode
+
+Every bird picture the add-on ships, one at a time on black with the bird's name and, when
+the Birds mode has seen it, "seen yesterday" or "last seen Dec 3". Yesterday's birds come
+first, then the rest in an order that changes each day. Frame plugin `nate_birdart`; it
+reads `/birds/gallery` and `/birds/gallery/<code>.png`.
 
 ## Sprite art (Gemini)
 Pixel-art sprites from Google's image models, for frame scenes. Claude asks for them through
