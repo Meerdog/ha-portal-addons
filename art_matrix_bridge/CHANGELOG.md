@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.31
+- Bird gallery: each bird now sits in a soft oval of dusk-blue light that fades out to
+  black, so its edges and dark outline read clearly (a crow no longer disappears into the
+  black). The fade keeps to colours the panel can light and thins out as a fine dither.
+
 ## 0.9.30
 - Birds mode: a calmer map so the birds stand out. Fewer, dimmer house roofs in one quiet
   colour family and no lit windows, quieter streets, a gentle park texture with no headstones

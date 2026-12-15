@@ -1,5 +1,5 @@
 """Yesterday's birds in Jamaica Plain, for the frame's Birds mode (Bridge 0.9.29), and the
-Bird gallery mode: every bird picture the add-on ships, one at a time (Bridge 0.9.30).
+Bird gallery mode: every bird picture the add-on ships, one at a time (Bridge 0.9.30; soft glow behind each bird since 0.9.31).
 
 Once a day, early in the morning, the add-on asks eBird (the Cornell Lab of
 Ornithology's birding database) what birders saw in the map's box the day
@@ -430,15 +430,47 @@ def gallery_names():
     return {f[:-8]: names.get(f[:-8], f[:-8]) for f in sorted(files) if f.endswith("-big.png")}
 
 
-def compose_gallery(hero, n=128):
-    """A gallery page's picture: the bird alone on black, crisp, centred above the words."""
-    im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
-    room = GALLERY_TEXT_Y - 4
+GALLERY_GLOW = (0.80, 0.88, 1.0)      # a dusk blue; every channel stays above the LEDs' dim limit
+GALLERY_PEAK = 125
+LIT = 62                               # channels much below ~60 don't light the panel at all
+BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+
+
+def compose_gallery(hero, n=128, top=GALLERY_TEXT_Y - 2, glow=GALLERY_GLOW, peak=GALLERY_PEAK, pad=12, inner=0.62):
+    """A gallery page's picture: the bird in a soft oval of dusk light that fades out to black,
+    centred above the words. The middle of the oval is a smooth gradient that stays lit; its
+    outer part thins out as a fine dither, since the panel can't show light dimmer than that."""
+    room = top - 2
     if hero.width > n - 4 or hero.height > room:
         hero = hero.copy()
         hero.thumbnail((n - 4, room), Image.NEAREST)
-    im.alpha_composite(hero, ((n - hero.width) // 2, 2 + (room - hero.height) * 2 // 3))   # sits a little low, near its name
+    x0 = (n - hero.width) // 2
+    y0 = 2 + (room - hero.height) * 2 // 3     # sits a little low, near its name
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
+    bb = hero.getchannel("A").getbbox()
+    if bb:
+        cx = x0 + (bb[0] + bb[2]) / 2
+        cy = y0 + (bb[1] + bb[3]) / 2
+        w = (bb[2] - bb[0]) / 2 + pad
+        h = (bb[3] - bb[1]) / 2 + pad
+        m = max(w, h)
+        rx = min((w + m) / 2, cx, n - cx)           # halfway between the bird's shape and a circle
+        ry = min((h + m) / 2, cy, top - cy)
+        lo = LIT / min(glow)
+        px = im.load()
+        for y in range(max(0, int(cy - ry)), min(n, int(cy + ry) + 1)):
+            for x in range(max(0, int(cx - rx)), min(n, int(cx + rx) + 1)):
+                d = math.hypot((x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry)
+                if d >= 1:
+                    continue
+                v = peak - (peak - lo) * min(d / inner, 1) ** 1.4
+                if d > inner and BAYER4[y % 4][x % 4] / 16 >= (1 - (d - inner) / (1 - inner)) ** 1.3:
+                    continue
+                px[x, y] = (int(glow[0] * v), int(glow[1] * v), int(glow[2] * v), 255)
+    im.alpha_composite(hero, (x0, y0))
     return im.convert("RGB")
+
+
 INSET = 38
 
 
