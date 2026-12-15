@@ -1,0 +1,639 @@
+"""Yesterday's birds in Jamaica Plain, for the frame's Birds mode (Bridge 0.9.28).
+
+Once a day, early in the morning, the add-on asks eBird (the Cornell Lab of
+Ornithology's birding database) what birders saw in the map's box the day
+before:
+
+  1. the checklists people sent in for Suffolk and Norfolk counties that day
+     (/product/lists), keeping those made inside the box;
+  2. each of those checklists (/product/checklist/view), at most MAX_LISTS a
+     day and each one only once, for the birds and how many;
+  3. eBird's own "notable" list near JP (/data/obs/geo/recent/notable): birds
+     that are rare for the area or the time of year, as eBird's reviewers see it;
+  4. the English names of any species it hasn't seen before (/ref/taxonomy).
+
+That's about 5 to 30 small requests a day. eBird needs a key: a free one from
+an eBird account (ebird.org/api/keygen), pasted into the add-on's
+`ebird_api_key` option (a password field). The key is never sent anywhere but
+api.ebird.org and never logged. eBird's terms ask that the data be credited to
+eBird wherever it is shown; the frame's bird page says "eBird".
+
+From that it picks:
+  - the bird of the day: eBird's notable birds first, then the bird that's
+    seen least often here (from the add-on's own log of every day's list, kept
+    in /share/art_matrix/birds/days.json; for the first month a list of
+    everyday JP birds stands in), not the same bird two days running unless
+    it's notable;
+  - up to MAP_BIRDS birds for the map: the most unusual ones, plus one or two
+    everyday birds for colour (a robin by the pond if there was one).
+
+Bird pictures are Gemini pixel art made with the add-on's sprite art requests
+(spriteart.py) under fixed names, so nothing here spends money:
+    bird-<eBird species code>-map   a 16x14 sprite for the map
+    bird-<eBird species code>-big   about 80x64 for the bird of the day page
+A bird without one is drawn as a plain silhouette until it has one.
+
+Places: a checklist made at a birding hotspot is placed where the hotspot is.
+One made at a private place (someone's yard) is moved to a 400 m grid and
+called "near <the nearest park>", so the frame never points at a house.
+"""
+import asyncio
+import datetime as dt
+import io
+import json
+import logging
+import math
+import os
+import time
+
+import aiohttp
+from PIL import Image, ImageDraw
+
+import birds_map
+
+LOG = logging.getLogger("art_matrix_bridge")
+
+API = "https://api.ebird.org/v2"
+COUNTIES = ("US-MA-025", "US-MA-021")    # Suffolk (Boston), Norfolk (Brookline's side of the parks)
+CENTRE = (42.31, -71.11)                  # for eBird's notable list: 3 km round this
+MAX_LISTS = 30                            # checklists read a day, at most
+MAP_BIRDS = 7
+RUN_AT = (4, 30)                          # local time to fetch yesterday
+FOLDER = "/share/art_matrix/birds"
+SPRITES = "/share/art_matrix/sprites"
+MAP_W, MAP_H = 16, 14                     # map sprite size asked of Gemini
+BIG_W, BIG_H = 80, 64
+KEEP_DAYS = 400
+
+# everyday JP birds: used to judge "unusual" until the log has a month of days
+COMMON = set("""amerob houspa eursta rocpig mallar3 cangoo amecro bkcchi blujay norcar moudov dowwoo
+rebwoo tuftit whbnut houfin amegfi daejun sonspa whtspa norfli carwre comgra rewbla hergul ribgul
+gbbgul mutswa buffle hoomer coohaw rethaw amebla haiwoo cedwax grbher wiltur normoc comrav turvul""".split())
+COLOUR = ["amerob", "norcar", "blujay", "mallar3", "dowwoo", "bkcchi", "tuftit", "cangoo"]
+
+# places to name a sighting by: (name, lat, lng)
+PLACES = [("Jamaica Pond", 42.3188, -71.1203), ("Olmsted Park", 42.3240, -71.1170),
+          ("the Arboretum", 42.3030, -71.1225), ("Peters Hill", 42.2930, -71.1300),
+          ("Bussey Hill", 42.2990, -71.1230), ("Forest Hills Cemetery", 42.2955, -71.1060),
+          ("Franklin Park", 42.3060, -71.0920), ("Scarboro Pond", 42.3045, -71.0955),
+          ("the Southwest Corridor", 42.3130, -71.1060), ("Forest Hills", 42.3005, -71.1137),
+          ("Hyde Square", 42.3210, -71.1100), ("Stony Brook", 42.3171, -71.1043)]
+
+GOLD = (255, 190, 40)
+
+
+def _now():
+    return dt.datetime.now().astimezone()
+
+
+def inside(lat, lng):
+    return birds_map.S <= lat <= birds_map.N and birds_map.W <= lng <= birds_map.E
+
+
+def nearest_place(lat, lng):
+    k = math.cos(math.radians(lat))
+    return min(PLACES, key=lambda p: (p[1] - lat) ** 2 + ((p[2] - lng) * k) ** 2)[0]
+
+
+def count_of(s):
+    """eBird's howManyStr: a number, or "X" for present but not counted."""
+    try:
+        return max(1, int(str(s).strip()))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _loc(item):
+    loc = item.get("loc") or {}
+    lat = loc.get("latitude", loc.get("lat", item.get("lat")))
+    lng = loc.get("longitude", loc.get("lng", item.get("lng")))
+    try:
+        lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError):
+        return None
+    hot = loc.get("isHotspot")
+    if hot is None:
+        hot = not item.get("locationPrivate", False)
+    name = loc.get("name") or loc.get("locName") or item.get("locName") or ""
+    return lat, lng, bool(hot), name
+
+
+def place_for(lat, lng, hotspot):
+    """(lat, lng, words) to show: private places moved to a 400 m grid."""
+    if not hotspot:
+        g = 0.0036
+        lat = round(lat / g) * g
+        lng = round(lng / (g / 0.74)) * (g / 0.74)
+    return lat, lng, nearest_place(lat, lng)
+
+
+# ---- the day's birds ---------------------------------------------------------------------
+
+def summarise(lists, checklists, notable, names, day):
+    """Everything seen on `day` inside the box, one entry per species.
+
+    lists: checklist feed items; checklists: {subId: checklist}; notable: eBird
+    notable observations; names: {code: {"comName", "sciName", "familyComName", "category", "reportAs"}}."""
+    seen = {}
+    where = {}
+    for it in lists:
+        sid = it.get("subId") or it.get("subID")
+        loc = _loc(it)
+        if sid and loc:
+            where[sid] = loc
+    nlists = 0
+    for sid, cl in checklists.items():
+        loc = where.get(sid)
+        if not loc or not inside(loc[0], loc[1]):
+            continue
+        nlists += 1
+        for o in cl.get("obs") or []:
+            code = o.get("speciesCode")
+            if not code:
+                continue
+            info = names.get(code) or {}
+            cat = info.get("category", "species")
+            if cat in ("issf", "form") and info.get("reportAs"):
+                code = info["reportAs"]
+            elif cat not in ("species", "issf", "form"):
+                continue          # "gull sp.", hybrids and the like
+            n = count_of(o.get("howManyStr"))
+            s = seen.setdefault(code, {"code": code, "count": 0, "lists": 0, "spots": [], "notable": False})
+            s["count"] += n
+            s["lists"] += 1
+            s["spots"].append((loc[0], loc[1], loc[2], n))
+    for o in notable:
+        try:
+            when = (o.get("obsDt") or "")[:10]
+            lat, lng = float(o["lat"]), float(o["lng"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if when != day or not inside(lat, lng):
+            continue
+        code = o.get("speciesCode")
+        if not code:
+            continue
+        s = seen.setdefault(code, {"code": code, "count": 0, "lists": 0, "spots": [], "notable": False})
+        s["notable"] = True
+        s["notable_spot"] = (lat, lng, not o.get("locationPrivate", False))
+        if not s["lists"]:
+            s["count"] = max(s["count"], count_of(o.get("howMany")))
+            s["lists"] = 1
+            s["spots"].append((lat, lng, not o.get("locationPrivate", False), s["count"]))
+        if code not in names and o.get("comName"):
+            names[code] = {"comName": o["comName"], "sciName": o.get("sciName", "")}
+    for s in seen.values():
+        info = names.get(s["code"]) or {}
+        s["name"] = info.get("comName") or s["code"]
+        s["sci"] = info.get("sciName", "")
+        s["family"] = info.get("familyComName", "")
+    return {"day": day, "lists": nlists, "species": seen}
+
+
+def rarity(code, log):
+    """0 (everyday) to 1 (never seen here before), from the log of past days."""
+    days = [d for d in log if d != "_"]
+    if len(days) < 30:
+        return 0.15 if code in COMMON else 0.6
+    seen = sum(1 for d in days if code in log[d])
+    return 1.0 - seen / len(days)
+
+
+def rank(day_sum, log, last_pick=None):
+    """The species of a day, most interesting first."""
+    out = []
+    for s in day_sum["species"].values():
+        score = (1000 if s["notable"] else 0) + 100 * rarity(s["code"], log)
+        if s["lists"] == 1:
+            score += 5
+        if s["code"] == last_pick and not s["notable"]:
+            score -= 60            # a new face each day when it can be
+        out.append((score, -s["count"], s["code"], s))
+    out.sort(key=lambda t: (-t[0], t[1], t[2]))
+    return [t[3] for t in out]
+
+
+def best_spot(s, prefer=None):
+    if s.get("notable_spot"):
+        lat, lng, hot = s["notable_spot"]
+        return place_for(lat, lng, hot)
+    spots = s["spots"]
+    if prefer:
+        k = math.cos(math.radians(prefer[0]))
+        lat, lng, hot, _ = min(spots, key=lambda p: (p[0] - prefer[0]) ** 2 + ((p[1] - prefer[1]) * k) ** 2)
+    else:
+        lat, lng, hot, _ = max(spots, key=lambda p: p[3])
+    return place_for(lat, lng, hot)
+
+
+def choose(ranked):
+    """(the bird of the day, the birds for the map)."""
+    if not ranked:
+        return None, []
+    pick = ranked[0]
+    unusual = [s for s in ranked if s["notable"] or s["code"] not in COMMON][:MAP_BIRDS - 1]
+    chosen = list(unusual)
+    codes = {s["code"] for s in chosen}
+    for c in COLOUR:                     # everyday birds for colour, a robin first
+        if len(chosen) >= MAP_BIRDS or len([s for s in chosen if s["code"] in COMMON]) >= 2:
+            break
+        s = next((s for s in ranked if s["code"] == c), None)
+        if s and c not in codes:
+            chosen.append(s)
+            codes.add(c)
+    for s in ranked:                     # a quiet day: fill up with whatever was seen
+        if len(chosen) >= min(4, len(ranked)):
+            break
+        if s["code"] not in codes:
+            chosen.append(s)
+            codes.add(s["code"])
+    if pick["code"] not in codes:
+        chosen.insert(0, pick)
+    return pick, chosen[:MAP_BIRDS]
+
+
+# ---- pictures ----------------------------------------------------------------------------
+
+SONG = ["...hh....", "..hhek...", ".wwhh....", "twwbbb...", "twwwbb...", ".twbb....", "...l.l..."]
+DUCK = [".....hh..", "....hek..", "....hh...", ".bbbbbb..", "bbwwwbbb.", ".bbbbbb.."]
+RAPTOR = ["..hh.....", ".hhek....", "wwhh.....", "wwwbb....", "wwwbb....", ".wbb.....", ".ttt.....", "..l.l...."]
+OWL = ["h.....h", "hhhhhhh", "hxexexh", "hhhkhhh", "wbbbbbw", "wbbbbbw", ".l...l."]
+TALL = ["..hhk", "..he.", "..h..", ".wwb.", "wwwb.", ".wb..", ".l...", ".l...", ".l..."]
+
+
+def silhouette(family, notable=False):
+    """A plain stand-in bird for one that has no picture yet."""
+    f = (family or "").lower()
+    if "duck" in f or "geese" in f or "waterfowl" in f or "loon" in f or "grebe" in f:
+        tpl = DUCK
+    elif "owl" in f:
+        tpl = OWL
+    elif "hawk" in f or "eagle" in f or "falcon" in f or "vulture" in f:
+        tpl = RAPTOR
+    elif "heron" in f or "egret" in f:
+        tpl = TALL
+    else:
+        tpl = SONG
+    edge = GOLD if notable else (150, 140, 125)
+    col = {"h": (120, 112, 100), "w": (95, 88, 80), "b": (175, 165, 150), "t": (95, 88, 80),
+           "e": (240, 240, 230), "k": (200, 170, 90), "l": (110, 100, 90), "x": (175, 165, 150)}
+    h, w = len(tpl), max(len(r) for r in tpl)
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    p = im.load()
+    for y, row in enumerate(tpl):
+        for x, c in enumerate(row):
+            if c in col:
+                p[x, y] = col[c] + (255,)
+    if notable:
+        p[0, h - 1] = edge + (255,)
+    return im
+
+
+BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "birdart")
+
+
+def art(code, which, sprites=SPRITES):
+    """A bird's picture. A pick file in /share/.../bird-<code>-<which>/ wins (a redo you chose);
+    then the hand-checked art that ships with the add-on; then any Gemini sprite in /share."""
+    code = code.lower()
+    folder = os.path.join(sprites, f"bird-{code}-{which}")
+    tries = []
+    try:
+        with open(os.path.join(folder, "pick")) as f:
+            tries.append(os.path.join(folder, f"sprite_{int(f.read().strip() or 1)}.png"))
+    except (OSError, ValueError):
+        pass
+    tries.append(os.path.join(BUNDLED, f"{code}-{which}.png"))
+    tries.append(os.path.join(folder, "sprite_1.png"))
+    for path in tries:
+        if os.path.exists(path):
+            try:
+                return Image.open(path).convert("RGBA")
+            except Exception:   # noqa: BLE001
+                continue
+    return None
+
+
+def _ring(d, cx, cy, rx, ry, rgb, dots=18):
+    for t in range(dots):
+        if t % 2:
+            continue
+        a = t / dots * 2 * math.pi
+        d.point((round(cx + rx * math.cos(a)), round(cy + ry * math.sin(a))), fill=rgb)
+
+
+def layout(birds, sizes, n=128):
+    """Where each bird's picture goes: centred on its place, nudged so none overlap."""
+    boxes = []
+    for b, (w, h) in zip(birds, sizes):
+        x0, y0 = birds_map.px(b["lat"], b["lng"])
+        best = None
+        for r in range(0, 40, 2):
+            for k in range(max(1, r * 2)):
+                a = k / max(1, r * 2) * 2 * math.pi
+                x = round(x0 - w / 2 + r * math.cos(a))
+                y = round(y0 - h / 2 + r * math.sin(a))
+                x = max(1, min(n - 1 - w, x))
+                y = max(8, min(n - 14 - h, y))    # clear of the date (top) and the caption (bottom)
+                if all(x + w + 1 <= bx or bx + bw + 1 <= x or y + h + 1 <= by or by + bh + 1 <= y
+                       for bx, by, bw, bh in boxes):
+                    best = (x, y)
+                    break
+            if best:
+                break
+        if best is None:
+            best = (max(1, min(n - 1 - w, round(x0 - w / 2))), max(8, min(n - 14 - h, round(y0 - h / 2))))
+        boxes.append((best[0], best[1], w, h))
+    return boxes
+
+
+def compose_map(base, birds, pics):
+    """The map with the day's birds on it; returns (picture, [(x, y, w, h)])."""
+    im = base.copy().convert("RGBA")
+    sizes = [p.size for p in pics]
+    boxes = layout(birds, sizes)
+    d = ImageDraw.Draw(im)
+    for b, p, (x, y, w, h) in zip(birds, pics, boxes):
+        cx, cy = birds_map.px(b["lat"], b["lng"])
+        if abs(cx - (x + w / 2)) > w / 2 + 2 or abs(cy - (y + h / 2)) > h / 2 + 2:
+            d.point((round(cx), round(cy)), fill=(220, 220, 200))   # the true place, when nudged away
+        if b["notable"]:
+            _ring(d, x + w / 2 - 0.5, y + h / 2 - 0.5, w / 2 + 3, h / 2 + 3, GOLD, 22)
+    for p, (x, y, w, h) in zip(pics, boxes):
+        im.alpha_composite(p, (x, y))
+    return im.convert("RGB"), boxes
+
+
+def compose_card(base_small, b, hero, n=128):
+    """The bird of the day page's picture: the bird big, a small map with a pin.
+    Words are drawn by the frame itself, below y=CARD_TEXT_Y."""
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
+    inset = base_small.convert("RGBA")
+    ix, iy = n - inset.width - 2, 2
+    im.alpha_composite(inset, (ix, iy))
+    s = inset.width / 128
+    cx, cy = birds_map.px(b["lat"], b["lng"])
+    d = ImageDraw.Draw(im)
+    pxl, pyl = round(ix + cx * s), round(iy + cy * s)
+    d.rectangle((pxl - 1, pyl - 1, pxl + 1, pyl + 1), fill=GOLD if b["notable"] else (240, 240, 230))
+    if hero.width < 40:                  # only a small picture so far: show it larger, crisp
+        k = max(1, min(4, 56 // max(hero.width, hero.height)))
+        hero = hero.resize((hero.width * k, hero.height * k), Image.NEAREST)
+    hx = max(2, (ix - 2 - hero.width) // 2) if hero.width <= ix - 4 else (n - hero.width) // 2
+    hy = max(10, CARD_TEXT_Y - 2 - hero.height)
+    im.alpha_composite(hero, (hx, hy))
+    return im.convert("RGB")
+
+
+CARD_TEXT_Y = 82
+INSET = 38
+
+
+def png(im):
+    buf = io.BytesIO()
+    q = im.convert("RGB").quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    q.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+# ---- the service ---------------------------------------------------------------------------
+
+class EBirdError(Exception):
+    pass
+
+
+class Birds:
+    def __init__(self, session, key, enabled=True, folder=FOLDER, sprites=SPRITES, zone=None, version=""):
+        self.session = session
+        self.key = (key or "").strip()
+        self.enabled = enabled
+        self.folder = folder
+        self.sprites = sprites
+        self.zone = zone or (lambda: None)
+        self.ua = f"ArtMatrixBridge/{version} (Home Assistant add-on)"
+        self.map = birds_map.JPMap(folder)
+        self.status = "starting" if enabled else "off"
+        self.day = None           # the summary shown
+        self.pick = None
+        self.chosen = []
+        self.map_png = None
+        self.card_png = None
+        self.art_sig = None
+        self.fetched_at = 0.0
+        self.calls = 0
+        self.names = self._read("names.json", {})
+        self.log = self._read("days.json", {})
+        self.last = self._read("day.json", None)
+
+    # -- files
+    def _read(self, name, default):
+        try:
+            with open(os.path.join(self.folder, name)) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    def _write(self, name, value):
+        os.makedirs(self.folder, exist_ok=True)
+        p = os.path.join(self.folder, name)
+        with open(p + ".tmp", "w") as f:
+            json.dump(value, f)
+        os.replace(p + ".tmp", p)
+
+    # -- eBird
+    async def _get(self, path, params=None):
+        self.calls += 1
+        async with self.session.get(API + path, params=params or {},
+                                    headers={"X-eBirdApiToken": self.key, "User-Agent": self.ua},
+                                    timeout=aiohttp.ClientTimeout(total=30)) as r:
+            if r.status in (401, 403):
+                raise EBirdError("eBird turned the key down: check ebird_api_key")
+            if r.status == 429:
+                raise EBirdError("eBird asked us to slow down")
+            if r.status != 200:
+                raise EBirdError(f"eBird answered {r.status}")
+            return await r.json(content_type=None)
+
+    async def fetch_day(self, day):
+        y, m, d = day.split("-")
+        lists = []
+        for c in COUNTIES:
+            got = await self._get(f"/product/lists/{c}/{int(y)}/{int(m)}/{int(d)}", {"maxResults": 200})
+            lists += [it for it in got if isinstance(it, dict)]
+        mine = []
+        for it in lists:
+            loc = _loc(it)
+            if loc and inside(loc[0], loc[1]) and (it.get("subId") or it.get("subID")):
+                mine.append(it)
+        mine.sort(key=lambda it: -(it.get("numSpecies") or 0))
+        cache = os.path.join(self.folder, "checklists")
+        os.makedirs(cache, exist_ok=True)
+        checklists = {}
+        for it in mine[:MAX_LISTS]:
+            sid = it.get("subId") or it.get("subID")
+            p = os.path.join(cache, f"{sid}.json")
+            try:
+                with open(p) as f:
+                    checklists[sid] = json.load(f)
+                continue
+            except (OSError, ValueError):
+                pass
+            cl = await self._get(f"/product/checklist/view/{sid}")
+            checklists[sid] = {"obs": [{"speciesCode": o.get("speciesCode"), "howManyStr": o.get("howManyStr")}
+                                       for o in cl.get("obs") or []]}
+            with open(p, "w") as f:
+                json.dump(checklists[sid], f)
+            await asyncio.sleep(0.5)
+        notable = await self._get("/data/obs/geo/recent/notable",
+                                  {"lat": CENTRE[0], "lng": CENTRE[1], "dist": 3, "back": 2, "detail": "simple"})
+        codes = {o.get("speciesCode") for cl in checklists.values() for o in cl["obs"]} - {None}
+        missing = sorted(c for c in codes if c not in self.names)
+        for i in range(0, len(missing), 50):
+            got = await self._get("/ref/taxonomy/ebird", {"fmt": "json", "species": ",".join(missing[i:i + 50])})
+            for t in got or []:
+                self.names[t.get("speciesCode")] = {k: t.get(k, "") for k in
+                                                    ("comName", "sciName", "familyComName", "category", "reportAs")}
+        self._write("names.json", self.names)
+        self._prune_cache(cache)
+        return summarise(lists, checklists, notable or [], self.names, day)
+
+    def _prune_cache(self, cache):
+        cutoff = time.time() - 10 * 86400
+        for f in os.listdir(cache):
+            p = os.path.join(cache, f)
+            try:
+                if os.path.getmtime(p) < cutoff:
+                    os.remove(p)
+            except OSError:
+                pass
+
+    # -- the day
+    def take(self, day_sum):
+        """Rank a day's birds, pick, remember, and draw."""
+        self.log[day_sum["day"]] = sorted(day_sum["species"])
+        for d in sorted(k for k in self.log if k != "_")[:-KEEP_DAYS]:
+            self.log.pop(d, None)
+        prev = (self.last or {}).get("pick") if (self.last or {}).get("day") != day_sum["day"] else \
+            (self.last or {}).get("prev_pick")
+        past = {d: set(v) for d, v in self.log.items() if d not in ("_", day_sum["day"])}
+        ranked = rank(day_sum, past, prev)
+        pick, chosen = choose(ranked)
+        out = []
+        for s in chosen:
+            prefer = (42.3188, -71.1203) if s["code"] == "amerob" else None
+            lat, lng, words = best_spot(s, prefer)
+            out.append({"code": s["code"], "name": s["name"], "sci": s.get("sci", ""), "family": s.get("family", ""),
+                        "notable": s["notable"], "count": s["count"], "lists": s["lists"],
+                        "lat": round(lat, 5), "lng": round(lng, 5), "where": words,
+                        "first": all(s["code"] not in v for v in past.values()) and len(past) >= 30})
+        self.day = {"day": day_sum["day"], "lists": day_sum["lists"], "species": len(day_sum["species"]),
+                    "notable": sum(1 for s in day_sum["species"].values() if s["notable"])}
+        self.chosen = out
+        self.pick = out[0] if pick else None
+        if pick and out and out[0]["code"] != pick["code"]:
+            self.pick = next((b for b in out if b["code"] == pick["code"]), out[0])
+        self.last = {"day": day_sum["day"], "summary": self.day, "birds": out,
+                     "pick": self.pick and self.pick["code"], "prev_pick": prev}
+        self._write("day.json", self.last)
+        self._write("days.json", self.log)
+        self.art_sig = None
+        self.draw()
+
+    def _art_signature(self):
+        sig = []
+        for b in self.chosen:
+            for w in ("map", "big"):
+                folder = os.path.join(self.sprites, f"bird-{b['code'].lower()}-{w}")
+                try:
+                    sig.append((b["code"], w, os.path.getmtime(folder)))
+                except OSError:
+                    sig.append((b["code"], w, 0))
+        return tuple(sig) + (self.map.source,)
+
+    def draw(self):
+        sig = self._art_signature()
+        if sig == self.art_sig and self.map_png:
+            return
+        base = self.map.picture()
+        pics = []
+        for b in self.chosen:
+            p = art(b["code"], "map", self.sprites)
+            if p is not None and (p.width > 24 or p.height > 20):
+                p.thumbnail((24, 20), Image.NEAREST)
+            pics.append(p if p is not None else silhouette(b["family"], b["notable"]))
+            b["art"] = p is not None
+        im, boxes = compose_map(base, self.chosen, pics)
+        for b, box in zip(self.chosen, boxes):
+            b["box"] = list(box)
+        self.map_png = png(im)
+        if self.pick:
+            hero = art(self.pick["code"], "big", self.sprites)
+            self.pick["big_art"] = hero is not None
+            if hero is None:
+                hero = art(self.pick["code"], "map", self.sprites) or silhouette(self.pick["family"],
+                                                                                  self.pick["notable"])
+            self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero))
+        self.art_sig = sig
+
+    # -- loop
+    def yesterday(self):
+        z = self.zone()
+        now = dt.datetime.now(z) if z else _now()
+        return (now.date() - dt.timedelta(days=1)).isoformat(), now
+
+    async def run(self):
+        if not self.enabled:
+            return
+        if self.last and self.last.get("birds"):
+            self.chosen = self.last["birds"]
+            self.pick = next((b for b in self.chosen if b["code"] == self.last.get("pick")), None)
+            self.day = self.last.get("summary")
+            self.draw()
+        while True:
+            try:
+                if await self.map.ensure(self.session, self.ua):
+                    self.art_sig = None
+                day, now = self.yesterday()
+                due = (now.hour, now.minute) >= RUN_AT or not self.last
+                if not self.key:
+                    self.status = "needs an eBird key (ebird_api_key)"
+                elif due and (self.last or {}).get("day") != day:
+                    self.status = "asking eBird"
+                    self.calls = 0
+                    self.take(await self.fetch_day(day))
+                    self.fetched_at = time.time()
+                    self.status = "ok"
+                    LOG.info("birds: %s: %d species on %d checklists, %d notable; bird of the day %s (%d calls)",
+                             day, self.day["species"], self.day["lists"], self.day["notable"],
+                             self.pick and self.pick["name"], self.calls)
+                elif self.status not in ("ok",) and self.last:
+                    self.status = "ok"
+                self.draw()
+                await asyncio.sleep(60)
+            except EBirdError as e:
+                self.status = str(e)
+                LOG.warning("birds: %s", e)
+                await asyncio.sleep(1800)
+            except Exception as e:   # noqa: BLE001  never take the bridge down
+                self.status = f"error: {type(e).__name__}"
+                LOG.exception("birds: failed")
+                await asyncio.sleep(1800)
+
+    # -- answers
+    def answer(self):
+        self.draw() if self.chosen else None
+        return {"status": self.status, "day": self.day, "map_source": self.map.source,
+                "birds": [{k: b.get(k) for k in ("code", "name", "where", "notable", "count", "lists", "box",
+                                                  "art", "first")} for b in self.chosen],
+                "pick": None if not self.pick else {k: self.pick.get(k) for k in
+                                                     ("code", "name", "sci", "where", "notable", "count", "lists",
+                                                      "first", "big_art")},
+                "text_y": CARD_TEXT_Y, "credit": "eBird",
+                "v": abs(hash(self.art_sig)) % 100000 if self.art_sig else 0}
+
+    def summary(self):
+        need = [f"bird-{b['code']}-map" for b in self.chosen if not b.get("art")]
+        if self.pick and not self.pick.get("big_art"):
+            need.append(f"bird-{self.pick['code']}-big")
+        return {"status": self.status, "day": self.day, "pick": self.pick and self.pick["name"],
+                "map": self.map.source, "map_error": self.map.error, "needs_art": need}

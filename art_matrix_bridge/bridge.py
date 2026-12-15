@@ -83,6 +83,7 @@ from aiohttp import web
 import tune
 from controls import Controls, HaLink, friendly, spawn
 from mbta import Mbta
+from birds import Birds
 from ships import Ships
 from spriteart import SpriteArt
 from photos import PhotoLibrary
@@ -102,7 +103,7 @@ from weather import _zone
 LOG = logging.getLogger("art_matrix_bridge")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-ADDON_VERSION = "0.9.27"   # sent to Open Waters in the User-Agent (ships.py)
+ADDON_VERSION = "0.9.28"   # sent to Open Waters in the User-Agent (ships.py)
 OPTIONS_PATH = "/data/options.json"
 CACHE_DIR = "/data/cache"
 MEDIA_DIR = "/media"
@@ -191,6 +192,8 @@ def load_options():
         "mbta_api_key": "",
         "ships": True,
         "ships_contact": "",
+        "birds": True,
+        "ebird_api_key": "",
         "cover_settle_s": 4.0,
         "weather_entity": "weather.forecast_home",
         "weather_alerts": True,
@@ -385,7 +388,7 @@ class ArtCache:
 # what the frame usually has, offered on the schedule page until it reports its own list
 USUAL_MODES = ["wiim_art", "nate_weather", "nate_mbta", "nate_photos", "nate_tessellate",
                "nate_metamorph", "nate_starmap", "nate_aquarium", "nate_zen", "nate_jungle",
-               "nate_train", "nate_station", "nate_harbor"]
+               "nate_train", "nate_station", "nate_harbor", "nate_birds"]
 
 
 class Bridge:
@@ -461,6 +464,8 @@ class Bridge:
         self.ships = Ships(session, OPT.get("ships", True) is not False, OPT.get("ships_contact") or "",
                            ADDON_VERSION)
         self.art = SpriteArt(OPT, self.post_state)
+        self.birds = Birds(session, OPT.get("ebird_api_key") or "", OPT.get("birds", True) is not False,
+                           zone=self.local_zone, version=ADDON_VERSION)
         self.weather = Weather(session, SUPERVISOR, TOKEN, OPT.get("weather_entity") or "",
                                OPT.get("weather_alerts", True) is not False)
         self.weather.map = RadarMap(session, self.weather, OPT.get("weather_map", True) is not False)
@@ -1655,6 +1660,22 @@ class Bridge:
             body = self.ships.lapse(hours, which, small=small, boats=boats)
         return web.json_response(body, headers={"Cache-Control": "no-store"})
 
+    # ---- birds (Birds mode) -------------------------------------------------------
+
+    async def handle_birds(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        return web.json_response(self.birds.answer(), headers={"Cache-Control": "no-store"})
+
+    async def handle_birds_picture(self, request):
+        if not self.authorised(request):
+            return web.Response(status=403)
+        self.birds.draw() if self.birds.chosen else None
+        body = self.birds.map_png if request.match_info["which"] == "map" else self.birds.card_png
+        if body is None:
+            return web.Response(status=404)
+        return web.Response(body=body, content_type="image/png", headers={"Cache-Control": "no-store"})
+
     # ---- weather ----------------------------------------------------------------
 
     async def handle_weather(self, request):
@@ -1870,6 +1891,7 @@ class Bridge:
                        "skipped": len(self.photos.failed), "keys": listing[:24]},
             "mbta": self.mbta.summary(),
             "ships": self.ships.summary(),
+            "birds": self.birds.summary(),
             "art": self.art.summary(),
             "weather": self.weather.summary(),
             "sky": self.sky.summary(),
@@ -2069,6 +2091,9 @@ td.late{color:var(--bad)}td.early{color:var(--ok)}
   <h2>Harbor mode</h2>
   <p id=ships class=muted>Starting. Ships in Boston Harbor from Open Waters AIS, asked once a minute (every 30 s while the frame shows the mode) and kept for 6 hours (2 days for big ships) for the time lapse and replay.</p>
   <hr>
+  <h2>Birds mode</h2>
+  <p id=birds class=muted>Starting. Yesterday's birds in Jamaica Plain from eBird, asked once a day early in the morning (needs a free eBird key in ebird_api_key).</p>
+  <hr>
   <h2>Sprite art</h2>
   <p id=art class=muted>Pixel-art sprites from Gemini, asked for through Home Assistant (see the add-on's Documentation tab).</p>
   <h2>Weather mode</h2>
@@ -2185,6 +2210,10 @@ async function refresh(){
     if(ar)$('art').textContent=(ar.key?`Gemini key set, model ${ar.model}.`:'No Gemini key yet: paste it into gemini_api_key on the Configuration tab.')
       +` Pictures today: ${ar.pictures_today} of ${ar.daily_limit} (about $${(ar.dollars_today||0).toFixed(2)}).`
       +(ar.id?` Last job: ${ar.id}, ${ar.state}${ar.message?': '+ar.message:''}`:'');
+    const bd=s.birds;
+    if(bd)$('birds').textContent=(bd.day?`${bd.day.day}: ${bd.day.species} kinds of bird on ${bd.day.lists} checklists; bird of the day ${bd.pick||'none'}. `:'')
+      +(bd.status==='ok'?'':`${bd.status}. `)+`Map: ${bd.map}${bd.map_error?' ('+bd.map_error+')':''}.`
+      +(bd.needs_art&&bd.needs_art.length?` Birds without a picture yet: ${bd.needs_art.length}.`:'');
     const sh=s.ships;
     if(sh)$('ships').textContent=(sh.status==='ok'?`${sh.ships} ships in the harbor (${sh.big} big ones), updated ${ago(sh.updated_s_ago)}`:sh.status)
       +`. Open Waters calls in the last minute: ${sh.calls_last_minute} (limit 120).`;
@@ -2439,6 +2468,8 @@ async def main():
     app.router.add_get("/photo/{key}.jpg", bridge.handle_photo)
     app.router.add_get("/mbta", bridge.handle_mbta)
     app.router.add_get("/ships", bridge.handle_ships)
+    app.router.add_get("/birds", bridge.handle_birds)
+    app.router.add_get("/birds/{which:map|card}.png", bridge.handle_birds_picture)
     app.router.add_get("/ships/lapse", bridge.handle_ships_lapse)
     app.router.add_get("/weather", bridge.handle_weather)
     app.router.add_get("/weather/map.png", bridge.handle_weather_map)
@@ -2486,6 +2517,7 @@ async def main():
     spawn(bridge.auto.run())
     spawn(bridge.history.run())
     spawn(bridge.ships.run())
+    spawn(bridge.birds.run())
     spawn(bridge.schedule.run())
     spawn(bridge.art.run())
     spawn(bridge.art.read_input())

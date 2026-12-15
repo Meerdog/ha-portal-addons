@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.28
+- Birds mode (frame plugin nate_birds): yesterday's birds in Jamaica Plain from eBird, on a
+  square map of Jamaica Pond, the Arboretum, Forest Hills and Franklin Park, plus a bird of
+  the day page. Asked once a day early in the morning (about 5 to 30 small requests), with a
+  free eBird key in the new `ebird_api_key` option. The map's park and pond shapes come from
+  OpenStreetMap once (rough outlines until then). Bird pictures are the sprite art jobs
+  `bird-<eBird code>-map` and `bird-<eBird code>-big`; a bird without one gets a plain
+  silhouette, so the add-on itself never spends on art. New: `/birds`, `/birds/map.png`,
+  `/birds/card.png`; option `birds` switches it off.
+- Ships with 45 checked bird pictures (30 small map birds, redrawn by hand at 16x14 with an
+  outline, and 15 bird-of-the-day portraits from Gemini with dark parts lifted so they light
+  up). A sprite art job with a `pick` file in /share still wins over the shipped picture.
+
 ## 0.9.27
 - Sprite art: ask Gemini with the v1beta request shape first. The v1 shape refused plain
   aspect ratios and sizes ("Invalid value"), and 0.9.26 stopped there instead of trying the

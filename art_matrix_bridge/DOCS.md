@@ -59,6 +59,8 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 - `mbta_api_key`: optional; the add-on stays under the MBTA's 20 calls a minute without one.
 - `ships`: on by default; ships in Boston Harbor for the Harbor mode, from Open Waters AIS (no account needed).
 - `ships_contact`: optional email or web address sent to Open Waters with each request, as it asks apps to do.
+- `birds`: Birds mode (on). It asks eBird once a day for yesterday's birds in Jamaica Plain.
+- `ebird_api_key`: your free eBird key, from an eBird account at ebird.org/api/keygen. Without it Birds mode only shows its map.
 - `weather_entity`, `weather_alerts`, `weather_map`: the Weather mode.
 - `porch_station`: on by default; finds your own weather station (an Ecowitt, through Home Assistant's Ecowitt integration) for the Weather mode's porch page (frame release 31 or newer; the grid page from release 34 also shows the console's inside temperature and today's sunrise and sunset).
 - `porch_station_match` (optional): words that the station's entity ids all hold, if the add-on picks the wrong sensors or the station comes some other way (MQTT, say).
@@ -78,6 +80,20 @@ urgent ones still show. OK on the remote fires `art_matrix_alert_acked`.
 Stop the local add-on first, then copy its Configuration options and its Network port
 (the frame's endpoint, 8099/tcp by default) into this one before starting it. The history
 log is in the share folder, so it carries on where it left off.
+
+## Birds mode
+
+Yesterday's birds in Jamaica Plain, from eBird checklists sent in for the box round Jamaica
+Pond, the Arboretum, Forest Hills and Franklin Park, plus eBird's own list of birds that are
+rare here. The add-on picks the most unusual bird as the bird of the day, and up to 7 birds
+for the map (one or two everyday birds among them for colour). A sighting at a private place
+is moved to a 400 m grid and named by the nearest park. It keeps a log of each day's species
+in /share/art_matrix/birds, so after a month "unusual" means unusual for this patch.
+
+Bird pictures come from sprite art jobs with fixed names: `bird-<eBird species code>-map`
+(16x14 LEDs) and `bird-<eBird species code>-big` (about 80x64). The Birds line on this
+add-on's page lists the birds still without a picture. A `pick` file holding a number picks
+that variant.
 
 ## Sprite art (Gemini)
 Pixel-art sprites from Google's image models, for frame scenes. Claude asks for them through
