@@ -1,4 +1,4 @@
-"""The Birds mode's map of Jamaica Plain (Bridge 0.9.28).
+"""The Birds mode's map of Jamaica Plain (Bridge 0.9.29).
 
 One 128x128 picture, north up, about 4 km across (31 m to an LED): Jamaica
 Pond in the top left, the Arnold Arboretum and Peters Hill down the left,
@@ -28,12 +28,23 @@ OVERPASS = "https://overpass-api.de/api/interpreter"
 
 BG = (0, 0, 0)
 PARK = (0, 78, 24)
-PARK2 = (18, 112, 38)            # a sprinkle of lighter green: tree tops
+PARK2 = (18, 112, 38)            # tree tops
+PARK3 = (0, 52, 18)              # shade between the trees
 WATER = (8, 56, 140)
+DEEP = (6, 44, 124)
 SHORE = (50, 120, 200)
-STREET = (58, 52, 50)
-ORANGE = (210, 85, 0)
-STOP = (255, 200, 120)
+RIPPLE = (90, 160, 225)
+STREET = (118, 104, 92)
+SIDE = (34, 30, 30)              # side streets
+ORANGE = (255, 122, 12)
+ORANGE_DK = (165, 60, 0)
+STOP = (255, 236, 200)
+CORRIDOR = (0, 92, 28)           # the Southwest Corridor's green strip
+# the houses of JP: dim roofs, a few warm windows
+ROOFS = ((112, 58, 42), (72, 76, 100), (112, 92, 44), (96, 54, 76), (66, 92, 76))
+WINDOW = (215, 160, 60)
+STONE = (132, 134, 138)             # headstones in Forest Hills Cemetery
+FAIRWAY = (44, 150, 52)          # the golf course in Franklin Park
 
 
 def px(lat, lng, n=SIZE):
@@ -72,8 +83,12 @@ FALLBACK = {
         _s([(510, 0), (460, 120), (380, 300), (333, 366), (320, 560)]),    # Washington St
         _s([(400, 0), (380, 110), (340, 200), (300, 270), (230, 330), (170, 420), (140, 470)]),  # Centre St
     ],
-    "orange": [_s([(520, 0), (470, 70), (444, 108), (415, 175), (372, 280), (333, 366)])],
-    "stops": [_s([(444, 108)])[0], _s([(415, 175)])[0], _s([(333, 366)])[0]],
+    "street2": [[px(42.3171, -71.1043), px(42.3175, -71.0990), px(42.3140, -71.0920)],      # Columbus Ave
+                [px(42.3005, -71.1125), px(42.2985, -71.1000), px(42.2950, -71.0880)],      # Morton St
+                [px(42.3245, -71.1140), px(42.3215, -71.1160), px(42.3150, -71.1160),
+                 px(42.3105, -71.1190), px(42.3080, -71.1185)]],                           # the Jamaicaway
+    "cemetery": [_s([(340, 395), (400, 385), (455, 395), (480, 430), (470, 480), (430, 500), (380, 495),
+                      (345, 470), (335, 430)])],
 }
 
 # ---- OpenStreetMap ---------------------------------------------------------------------
@@ -86,7 +101,7 @@ QUERY = """[out:json][timeout:60];
   way["natural"~"^(water|wood)$"]({s},{w},{n},{e});
   relation["natural"="water"]({s},{w},{n},{e});
   way["railway"="subway"]({s},{w},{n},{e});
-  way["highway"~"^(primary|secondary|trunk)$"]({s},{w},{n},{e});
+  way["highway"~"^(primary|secondary|tertiary|trunk)$"]({s},{w},{n},{e});
 );
 out geom;"""
 
@@ -124,7 +139,7 @@ def _join(ways):
 
 def features_from_osm(data):
     """Overpass JSON -> {"park": [rings], "hole": [rings], "water": [...], "street": [lines], "orange": [lines]}."""
-    out = {"park": [], "park_hole": [], "water": [], "water_hole": [], "street": [], "orange": [], "stops": []}
+    out = {"park": [], "park_hole": [], "water": [], "water_hole": [], "street": [], "orange": [], "stops": [], "cemetery": []}
     for el in data.get("elements", []):
         t = el.get("tags") or {}
         if t.get("railway") == "subway":
@@ -139,6 +154,8 @@ def features_from_osm(data):
             pts = _ring(el.get("geometry") or [])
             if len(pts) >= 2:
                 out[kind].append(pts)
+                if t.get("landuse") == "cemetery" and len(pts) >= 3:
+                    out["cemetery"].append(pts)
         elif el.get("type") == "relation" and kind in ("park", "water"):
             outer, inner = [], []
             for m in el.get("members") or []:
@@ -148,48 +165,225 @@ def features_from_osm(data):
                 (inner if m.get("role") == "inner" else outer).append(pts)
             for r in _join(outer):
                 out[kind].append([px(a, b) for a, b in r])
+                if t.get("landuse") == "cemetery":
+                    out["cemetery"].append(out[kind][-1])
             for r in _join(inner):
                 out[kind + "_hole"].append([px(a, b) for a, b in r])
     return out
 
 
+# ---- JP accents: real places (lat, lng), drawn the same over either map --------------
+# Orange Line stations, north to south; the line runs on to Roxbury Crossing off the top.
+STATIONS = {"Jackson Sq": (42.3231, -71.0996), "Stony Brook": (42.3171, -71.1043),
+            "Green St": (42.3105, -71.1074), "Forest Hills": (42.3005, -71.1137)}
+ORANGE_LINE = [(42.3313, -71.0955)] + list(STATIONS.values())
+ACCENTS = {
+    "monument": (42.3099, -71.1153),      # Soldiers' Monument, Monument Square
+    "brewery": (42.3143, -71.1028),       # the Samuel Adams brewery by Stony Brook
+    "stadium": (42.3088, -71.0915),       # White Stadium, Franklin Park
+    "zoo": (42.3030, -71.0862),           # Franklin Park Zoo
+    "summit": (42.2932, -71.1292),        # the top of Peters Hill
+}
+GOLF = [(42.3062, -71.0985), (42.3032, -71.0958), (42.3004, -71.0990), (42.2985, -71.0945)]
+
+
+def _poly(pts, step=1.0):
+    """A line through map pixels as 1-pixel steps, ints, inside the picture."""
+    out = []
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        steps = max(1, int(math.hypot(x1 - x0, y1 - y0) / step))
+        for i in range(steps):
+            t = i / steps
+            p = (round(x0 + (x1 - x0) * t), round(y0 + (y1 - y0) * t))
+            if 0 <= p[0] < SIZE and 0 <= p[1] < SIZE and (not out or out[-1] != p):
+                out.append(p)
+    p = (round(pts[-1][0]), round(pts[-1][1]))
+    if 0 <= p[0] < SIZE and 0 <= p[1] < SIZE and (not out or out[-1] != p):
+        out.append(p)
+    return out
+
+
+def train_path():
+    """The Orange Line as the frame's train runs it: pixels from the top edge to Forest Hills,
+    and where on it each station is."""
+    path = _poly([px(*p) for p in ORANGE_LINE], 0.5)
+    stops = []
+    for lat, lng in STATIONS.values():
+        sx, sy = px(lat, lng)
+        stops.append(min(range(len(path)), key=lambda i: (path[i][0] - sx) ** 2 + (path[i][1] - sy) ** 2))
+    return path, stops
+
+
+def _h(x, y, salt=0):
+    v = (x * 73856093) ^ (y * 19349663) ^ (salt * 83492791)
+    v = (v ^ (v >> 13)) * 1274126177
+    return (v ^ (v >> 16)) & 0xffff
+
+
+def _inside(ring, x, y):
+    c = False
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        xi, yi = ring[i]
+        xj, yj = ring[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi:
+            c = not c
+        j = i
+    return c
+
+
 def render(feat, n=SIZE, streets=True):
-    """The map picture, from features in map pixels (0..128, scaled to n)."""
+    """The map picture, from features in map pixels (0..128, scaled to n).
+    n=128 is the full map with houses and places; smaller sizes (the bird of the day's
+    little map) get the plain version."""
     k = n / SIZE
+    full = n == SIZE and streets
     sc = lambda pts: [(x * k, y * k) for x, y in pts]
     im = Image.new("RGB", (n, n), BG)
     d = ImageDraw.Draw(im)
+    pix = im.load()
+    line = [px(*p) for p in ORANGE_LINE]
+    if full:
+        # the houses: little 2x2 roofs on 3x3 lots, each row of lots nudged a little so
+        # the blocks don't line up like a grid; a lit window here and there
+        for y in range(n):
+            ly, oy = divmod(y, 3)
+            shift = _h(ly, 7, 3) % 3
+            for x in range(n):
+                lx, ox = divmod(x + shift, 3)
+                if ox == 2 or oy == 2:
+                    continue
+                if x >= 96 and y <= 8:
+                    continue                                      # room for the date
+                h = _h(lx, ly)
+                if h % 20 < 11:
+                    c = ROOFS[(h >> 4) % len(ROOFS)]
+                    if oy == 0:                                   # the lit side of the roof
+                        c = tuple(min(255, v + 22) for v in c)
+                    if (h >> 9) % 11 == 0 and ox == 1 and oy == 1:
+                        c = WINDOW
+                    pix[x, y] = c
+        d.line(sc(line), fill=CORRIDOR, width=5)                  # the Southwest Corridor park
     if streets:
-        for line in feat.get("street", []):
-            d.line(sc(line), fill=STREET, width=1)
+        for ln in feat.get("street", []) + feat.get("street2", []):
+            d.line(sc(ln), fill=STREET, width=1)
     for ring in feat.get("park", []):
         if len(ring) >= 3:
             d.polygon(sc(ring), fill=PARK)
     for ring in feat.get("park_hole", []):
         if len(ring) >= 3:
             d.polygon(sc(ring), fill=BG)
-    # tree tops: a light, even sprinkle over the green
-    px_ = im.load()
+    cems = [sc(r) for r in feat.get("cemetery", []) if len(r) >= 3]
+    # trees: tops and shade, a little uneven; headstones in the cemetery
     for y in range(n):
         for x in range(n):
-            if px_[x, y] == PARK and (x * 3 + y * 5) % 7 == 0:
-                px_[x, y] = PARK2
+            if pix[x, y] != PARK:
+                continue
+            h = _h(x, y, 1)
+            if full and cems and x % 3 == 0 and y % 3 == 0 and h % 3 and any(_inside(r, x, y) for r in cems):
+                pix[x, y] = STONE                                 # headstones in rows
+                continue
+            if (x * 3 + y * 5) % 7 == 0 or (full and h % 11 == 0):
+                pix[x, y] = PARK2
+            elif full and h % 9 == 0:
+                pix[x, y] = PARK3
+    if full:
+        for i, (la, lo) in enumerate(GOLF):                       # fairways, each to a green
+            gx, gy = px(la, lo)
+            d.line([(gx - 3, gy + 2), (gx + 2, gy - 1)], fill=FAIRWAY, width=2)
+            if i == len(GOLF) - 1:
+                gx, gy = round(gx + 2), round(gy - 1)
+                d.point((gx, gy - 1), fill=(240, 240, 240))
+                d.point((gx, gy - 2), fill=(240, 240, 240))
+                d.point((gx + 1, gy - 2), fill=(240, 50, 50))
     for ring in feat.get("water", []):
         if len(ring) >= 3:
             d.polygon(sc(ring), fill=WATER, outline=SHORE)
     for ring in feat.get("water_hole", []):
         if len(ring) >= 3:
             d.polygon(sc(ring), fill=PARK)
-    for line in feat.get("orange", []):
-        d.line(sc(line), fill=ORANGE, width=1)
-    for x, y in feat.get("stops", []) or [sc([p])[0] for p in []]:
-        d.point((round(x * k), round(y * k)), fill=STOP)
+    if full:
+        # deeper water away from the shore, and a few ripples
+        for y in range(n):
+            for x in range(n):
+                if pix[x, y] == WATER and all(pix[min(n - 1, max(0, x + dx)), min(n - 1, max(0, y + dy))]
+                                              in (WATER, DEEP) for dx, dy in ((2, 0), (-2, 0), (0, 2), (0, -2))):
+                    pix[x, y] = DEEP if _h(x, y, 2) % 23 else RIPPLE
+    # the Orange Line, and its stations
+    d.line(sc(line), fill=ORANGE_DK, width=max(1, round(3 * k)))
+    d.line(sc(line), fill=ORANGE, width=1)
+    for lat, lng in STATIONS.values():
+        x, y = (round(v * k) for v in px(lat, lng))
+        if full:
+            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                d.point((x + dx, y + dy), fill=STOP)
+        else:
+            d.point((x, y), fill=STOP)
+    if full:
+        _places(d, feat)
     return im
 
 
-# Orange Line stations, real places (lat, lng)
-STATIONS = {"Stony Brook": (42.3171, -71.1043), "Green St": (42.3105, -71.1074),
-            "Forest Hills": (42.3005, -71.1137)}
+def _places(d, feat):
+    P = lambda key: tuple(round(v) for v in px(*ACCENTS[key]))
+    # Soldiers' Monument: a little white column on a step
+    x, y = P("monument")
+    d.rectangle((x - 1, y - 5, x - 1, y), fill=(0, 0, 0))
+    d.rectangle((x + 1, y - 5, x + 1, y), fill=(0, 0, 0))
+    for dy in range(-5, 1):
+        d.point((x, y + dy), fill=(235, 235, 225))
+    d.point((x, y - 6), fill=(160, 160, 150))
+    d.rectangle((x - 1, y + 1, x + 1, y + 1), fill=(170, 170, 160))
+    # the brewery: a long brick building with a lit sign and a chimney
+    x, y = P("brewery")
+    d.rectangle((x - 4, y - 1, x + 3, y + 2), fill=(165, 64, 40))
+    d.line((x - 4, y - 2, x + 3, y - 2), fill=(110, 44, 30))           # the roof edge
+    d.rectangle((x + 2, y - 5, x + 3, y - 3), fill=(165, 64, 40))      # the chimney
+    d.line((x - 3, y, x - 1, y), fill=(255, 205, 90))                  # the sign
+    # White Stadium: a white bowl round a green pitch
+    x, y = P("stadium")
+    d.ellipse((x - 4, y - 3, x + 4, y + 3), fill=(40, 140, 50), outline=(205, 205, 200))
+    d.point((x, y), fill=(230, 230, 230))
+    # the zoo: a giraffe
+    x, y = P("zoo")
+    g, sp = (240, 180, 50), (150, 85, 20)
+    art = ["gg..",
+           ".g..",
+           ".s..",
+           ".g..",
+           ".gsg",
+           ".sgs",
+           ".g.g",
+           ".g.g"]
+    for j, row in enumerate(art):
+        for i, ch in enumerate(row):
+            if ch != ".":
+                d.point((x - 2 + i, y - 6 + j), fill=g if ch == "g" else sp)
+    # Peters Hill: the open grassy top
+    x, y = P("summit")
+    d.ellipse((x - 4, y - 3, x + 4, y + 3), fill=(52, 140, 52))
+    d.ellipse((x - 2, y - 2, x + 2, y + 1), fill=(84, 170, 70))
+    # Jamaica Pond: the boathouse on the east shore, and two sailboats
+    pond = max(feat.get("water", []), key=lambda r: len(r) and (max(p[0] for p in r) - min(p[0] for p in r)),
+               default=None)
+    if pond:
+        xs = [p[0] for p in pond]
+        ys = [p[1] for p in pond]
+        cy = round(min(ys) + (max(ys) - min(ys)) * 0.4)
+        ex = max((p for p in pond if abs(p[1] - cy) < 4), key=lambda p: p[0], default=(max(xs), cy))
+        bx = round(ex[0]) + 1
+        d.rectangle((bx, cy - 1, bx + 2, cy), fill=(140, 60, 40))
+        d.point((bx + 1, cy - 2), fill=(170, 80, 50))
+        d.point((bx - 1, cy), fill=(120, 100, 80))
+        mx, my = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        for sx, sy in ((mx - 3, my - 2), (mx + 3, my + 5)):
+            sx, sy = round(sx), round(sy)
+            d.point((sx, sy - 2), fill=(240, 240, 240))
+            d.point((sx, sy - 1), fill=(240, 240, 240))
+            d.point((sx + 1, sy - 1), fill=(240, 240, 240))
+            d.point((sx - 1, sy), fill=(150, 100, 60))
+            d.point((sx, sy), fill=(150, 100, 60))
+            d.point((sx + 1, sy), fill=(150, 100, 60))
 
 
 class JPMap:

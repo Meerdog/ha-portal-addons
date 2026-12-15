@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.29
+- Birds mode: a fuller Jamaica Plain map. Rows of little house roofs between the parks, the
+  Southwest Corridor's green strip under a wider Orange Line with Jackson Sq, Stony Brook,
+  Green St and Forest Hills marked, more streets, rows of headstones in Forest Hills
+  Cemetery, deeper water and sailboats on Jamaica Pond with the boathouse, and small
+  landmarks: the Soldiers' Monument, the Sam Adams brewery, White Stadium, the zoo's
+  giraffe, the golf course and the top of Peters Hill. `/birds` also sends the Orange Line's
+  path so the frame can run a train on it (Birds 0.2.0).
+
 ## 0.9.28
 - Birds mode (frame plugin nate_birds): yesterday's birds in Jamaica Plain from eBird, on a
   square map of Jamaica Pond, the Arboretum, Forest Hills and Franklin Park, plus a bird of

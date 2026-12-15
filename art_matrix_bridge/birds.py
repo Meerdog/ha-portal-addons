@@ -1,4 +1,4 @@
-"""Yesterday's birds in Jamaica Plain, for the frame's Birds mode (Bridge 0.9.28).
+"""Yesterday's birds in Jamaica Plain, for the frame's Birds mode (Bridge 0.9.29).
 
 Once a day, early in the morning, the add-on asks eBird (the Cornell Lab of
 Ornithology's birding database) what birders saw in the map's box the day
@@ -412,6 +412,8 @@ class Birds:
         self.zone = zone or (lambda: None)
         self.ua = f"ArtMatrixBridge/{version} (Home Assistant add-on)"
         self.map = birds_map.JPMap(folder)
+        path, stops = birds_map.train_path()
+        self.train = {"path": [list(p) for p in path], "stops": stops}   # the frame runs a train on it
         self.status = "starting" if enabled else "off"
         self.day = None           # the summary shown
         self.pick = None
@@ -628,7 +630,7 @@ class Birds:
                 "pick": None if not self.pick else {k: self.pick.get(k) for k in
                                                      ("code", "name", "sci", "where", "notable", "count", "lists",
                                                       "first", "big_art")},
-                "text_y": CARD_TEXT_Y, "credit": "eBird",
+                "text_y": CARD_TEXT_Y, "credit": "eBird", "train": self.train,
                 "v": abs(hash(self.art_sig)) % 100000 if self.art_sig else 0}
 
     def summary(self):
