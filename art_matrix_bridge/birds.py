@@ -335,10 +335,52 @@ def art(code, which, sprites=SPRITES):
     for path in tries:
         if os.path.exists(path):
             try:
-                return Image.open(path).convert("RGBA")
+                p = Image.open(path).convert("RGBA")
             except Exception:   # noqa: BLE001
                 continue
+            return tidy_big(p) if which == "big" else p
     return None
+
+
+INK = 52     # the big pictures' outline ink is darker than this; their insides were lifted above it
+
+
+def tidy_big(p):
+    """0.9.34: take the dark outline off a big picture, so every bird looks alike (some pictures
+    came with a heavy outline, some with none) and none shows a black ring against the glow.
+    A dark edge pixel goes when a lighter part of the bird is next to it; thin dark parts (legs,
+    feet, twigs) and dark patches stay, lifted so they light like the rest of the bird."""
+    p = p.convert("RGBA")
+    w, h = p.size
+    for _ in range(2):
+        px = p.load()
+        out = p.copy()
+        o = out.load()
+        n = 0
+        for y in range(h):
+            for x in range(w):
+                c = px[x, y]
+                if c[3] < 128 or max(c[:3]) >= INK:
+                    continue
+                nb = [px[x + dx, y + dy] if 0 <= x + dx < w and 0 <= y + dy < h else (0, 0, 0, 0)
+                      for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+                clear = [q[3] < 128 for q in nb]
+                if not any(clear) or (clear[0] and clear[1]) or (clear[2] and clear[3]):
+                    continue
+                if any(q[3] >= 128 and max(q[:3]) >= INK + 6 for q in nb):
+                    o[x, y] = (0, 0, 0, 0)
+                    n += 1
+        p = out
+        if not n:
+            break
+    px = p.load()
+    for y in range(h):
+        for x in range(w):
+            c = px[x, y]
+            if c[3] >= 128 and max(c[:3]) < INK:
+                a = 56 - max(c[:3])
+                px[x, y] = (c[0] + a, c[1] + a, min(255, c[2] + a + 6), 255)
+    return p
 
 
 def _ring(d, cx, cy, rx, ry, rgb, dots=18):
@@ -423,7 +465,7 @@ def star(im, cx, cy, rgb=STAR_RGB):
 
 
 def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, right=None, lit=None,
-         ceiling=0):
+         ceiling=0, free=False):
     """The soft dusk-blue oval the gallery uses, drawn into im round box=(x0, y0, x1, y1),
     kept above top and between left and right."""
     glow_rgb = glow_rgb or GALLERY_GLOW
@@ -435,12 +477,17 @@ def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, rig
     w = (box[2] - box[0]) / 2 + pad
     h = (box[3] - box[1]) / 2 + pad
     m = max(w, h)
-    rx = max(4, min((w + m) / 2, cx - left, right - cx))
-    ry = max(4, min((h + m) / 2, cy - ceiling, top - cy))
-    lo = (lit or LIT) / min(glow_rgb)
+    if free:        # 0.9.34: the bird of the day's glow keeps its full size and is cut at the edges
+        rx = max(4, (w + m) / 2)
+        ry = max(4, (h + m) / 2)
+        lo = (lit or LIT) / max(glow_rgb)
+    else:
+        rx = max(4, min((w + m) / 2, cx - left, right - cx))
+        ry = max(4, min((h + m) / 2, cy - ceiling, top - cy))
+        lo = (lit or LIT) / min(glow_rgb)
     px = im.load()
-    for y in range(max(0, int(cy - ry)), min(im.height, int(cy + ry) + 1)):
-        for x in range(max(0, int(cx - rx)), min(n, int(cx + rx) + 1)):
+    for y in range(max(0, int(cy - ry), ceiling), min(im.height, int(cy + ry) + 1, top)):
+        for x in range(max(0, int(cx - rx), left), min(n, int(cx + rx) + 1, right)):
             d = math.hypot((x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry)
             if d >= 1:
                 continue
@@ -470,9 +517,13 @@ def compose_card(base_small, b, hero, n=128):
     hy = max(top, CARD_TEXT_Y - 2 - hero.height)
     bb = hero.getchannel("A").getbbox()
     if bb:
-        glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 2,
-             right=ix - 2 if hero.width <= ix - 4 else None, pad=11, peak=CARD_GLOW_PEAK,
-             lit=CARD_GLOW_LIT, ceiling=top - 2)
+        # 0.9.34: a wider, taller teal-blue glow that runs on behind the little map
+        glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 1,
+             glow_rgb=CARD_GLOW, pad=CARD_GLOW_PAD, peak=CARD_GLOW_PEAK, lit=CARD_GLOW_LIT,
+             ceiling=CARD_GLOW_TOP, free=True)
+    hero = lift_dark(hero, CARD_FLOOR, CARD_KNEE)
+    # 0.9.34: a thin light-yellow edge round the little map
+    ImageDraw.Draw(im).rectangle((ix - 1, iy - 1, ix + inset.width, iy + inset.height), outline=CARD_EDGE + (255,))
     im.alpha_composite(inset, (ix, iy))
     s = inset.width / 128
     cx, cy = birds_map.px(b["lat"], b["lng"])
@@ -486,6 +537,12 @@ CARD_TITLE_Y = 2      # 0.9.33: the frame writes "Bird of the Day" here, across 
 CARD_HERO_TOP = 14    # the bird and the small map start below the title
 CARD_GLOW_PEAK = 150  # 0.9.33: brighter than the gallery's, so it still shows with the frame turned down
 CARD_GLOW_LIT = 90    # the faintest glow drawn: about what still lights at 70% brightness
+CARD_GLOW = (0.55, 0.95, 1.0)   # 0.9.34: teal-blue
+CARD_GLOW_PAD = 16    # 0.9.34: wider and taller than before (11)
+CARD_GLOW_TOP = 12    # the glow may rise to just under the title
+CARD_EDGE = (175, 165, 95)      # the little map's thin light-yellow edge
+CARD_FLOOR = 74       # 0.9.34: the darkest a bird of the day is drawn, so dark birds (the black duck) show on the glow
+CARD_KNEE = 112      # ...brightness 0..CARD_KNEE is spread over CARD_FLOOR..CARD_KNEE, so the shading stays
 GALLERY_TEXT_Y = 106     # the gallery's words start here; the bird sits above
 
 
@@ -551,16 +608,53 @@ LINEUP_ROW = 54       # each row's height; the frame writes the picked-out bird'
 LINEUP_TEXT_Y = 109
 
 
+LINEUP_FLOOR = 72     # 0.9.34: no part of a lineup bird darker than this, so legs and feet light up
+
+
+def lift_dark(p, floor, knee=150):
+    """0.9.34: the bird's dark parts brought up so they light on the panel, keeping their shading:
+    brightness 0..knee is spread over floor..knee, keeping each pixel's hue."""
+    p = p.copy()
+    px = p.load()
+    for y in range(p.height):
+        for x in range(p.width):
+            c = px[x, y]
+            m = max(c[:3])
+            if c[3] and m < knee:
+                t = floor + m * (knee - floor) / knee
+                if m == 0:
+                    px[x, y] = (round(t), round(t), min(255, round(t) + 6), c[3])
+                else:
+                    f = t / m
+                    px[x, y] = (min(255, round(c[0] * f)), min(255, round(c[1] * f)), min(255, round(c[2] * f)), c[3])
+    return p
+
+
 def lineup_picture(p, w, h):
-    """A bird's big picture brought down to fit w x h, smooth, with a hard edge (the panel has
-    no half-lit pixels to spare)."""
+    """A bird's big picture brought down to fit w x h. 0.9.34: shrunk with its colours weighted by
+    how solid each pixel is, so thin legs and feet keep their own colour instead of fading into the
+    dark, then given a hard edge and a floor of brightness (the panel can't show dimmer)."""
     bb = p.getchannel("A").getbbox()
     if bb:
         p = p.crop(bb)
     k = min(w / p.width, h / p.height, 1.0)
     if k < 1:
-        p = p.resize((max(1, round(p.width * k)), max(1, round(p.height * k))), Image.LANCZOS)
-        p.putalpha(p.getchannel("A").point(lambda v: 255 if v > 110 else 0))
+        p = p.convert("RGBa").resize((max(1, round(p.width * k)), max(1, round(p.height * k))),
+                                     Image.BOX).convert("RGBA")
+        p.putalpha(p.getchannel("A").point(lambda v: 255 if v > 64 else 0))
+    else:
+        p = p.copy()
+    px = p.load()
+    for y in range(p.height):
+        for x in range(p.width):
+            c = px[x, y]
+            m = max(c[:3])
+            if c[3] and m < LINEUP_FLOOR:
+                if m == 0:
+                    px[x, y] = (LINEUP_FLOOR, LINEUP_FLOOR, LINEUP_FLOOR + 6, 255)
+                else:
+                    f = LINEUP_FLOOR / m
+                    px[x, y] = (min(255, round(c[0] * f)), min(255, round(c[1] * f)), min(255, round(c[2] * f)), 255)
     return p
 
 
@@ -775,6 +869,9 @@ class Birds:
                 hero = art_for(self.pick, "map", self.sprites) or silhouette(self.pick["family"],
                                                                                   self.pick["notable"])
             self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero))
+        missing = [b["name"] for b in self.chosen if not b.get("art")]
+        if missing:
+            LOG.info("birds: no picture yet for %s", ", ".join(missing))
         self.lineup_png = None
         line = self.chosen if len(self.chosen) <= LINEUP else [b for b in self.chosen if b is not self.pick]
         line = line[:LINEUP]
@@ -896,7 +993,7 @@ class Birds:
         return body
 
     def summary(self):
-        need = [f"bird-{b['code']}-map" for b in self.chosen if not b.get("art")]
+        need = [f"bird-{b['code']}-map ({b.get('name')})" for b in self.chosen if not b.get("art")]
         if self.pick and not self.pick.get("big_art"):
             need.append(f"bird-{self.pick['code']}-big")
         return {"status": self.status, "day": self.day, "pick": self.pick and self.pick["name"],

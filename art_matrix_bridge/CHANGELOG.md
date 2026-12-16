@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.34
+
+- Birds: pictures of the Green-winged Teal and the American Herring Gull (also found as Herring Gull).
+- Birds: the dark outline that some big pictures came with is taken off, so every bird looks alike and none has a black ring against the glow. Thin dark parts (legs, feet, twigs) stay.
+- Birds: the side-by-side view keeps legs and feet whole when it shrinks a bird, and nothing in it is too dark to light.
+- Birds: the log names any bird of the day's list that has no picture yet.
+- Birds: the bird of the day's glow is teal-blue, wider and taller, and runs on behind the little map; the little map has a thin light-yellow edge; dark birds (the American Black Duck) are lifted so they show on the glow.
+- Birds: White Stadium sits a little further inside Franklin Park, and Circuit Drive, the road through the park, is drawn.
+- With Birds 0.6.0 (release 49), the map points at the named bird with a small arrow instead of dimming.
+
 ## 0.9.33
 
 - Birds: a new lineup picture (/birds/lineup.png) with yesterday's birds side by side, larger than on the map, for Birds 0.5.0.

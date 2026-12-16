@@ -180,10 +180,16 @@ ORANGE_LINE = [(42.3313, -71.0955)] + list(STATIONS.values())
 ACCENTS = {
     "monument": (42.3099, -71.1153),      # Soldiers' Monument, Monument Square
     "brewery": (42.3143, -71.1028),       # the Samuel Adams brewery by Stony Brook
-    "stadium": (42.3088, -71.0915),       # White Stadium, Franklin Park
+    "stadium": (42.3073, -71.0924),       # White Stadium, Franklin Park (0.9.34: drawn a little further inside the park)
     "zoo": (42.3030, -71.0862),           # Franklin Park Zoo
     "summit": (42.2932, -71.1292),        # the top of Peters Hill
 }
+# 0.9.34: Circuit Drive, the road through Franklin Park, from the Shattuck circle by Morton
+# Street, round the south of the golf course, then north past the zoo to Peabody Circle.
+# Traced by hand, close rather than exact.
+CIRCUIT = [(42.2989, -71.0999), (42.2967, -71.0977), (42.2964, -71.0939), (42.2992, -71.0916),
+           (42.3026, -71.0908), (42.3059, -71.0893), (42.3085, -71.0870)]
+PARK_ROAD = (128, 114, 86)       # a soft sandy line, drawn over the park's green
 GOLF = [(42.3062, -71.0985), (42.3032, -71.0958), (42.3004, -71.0990), (42.2985, -71.0945)]
 
 
@@ -293,6 +299,8 @@ def render(feat, n=SIZE, streets=True):
                 d.point((gx, gy - 1), fill=(240, 240, 240))
                 d.point((gx, gy - 2), fill=(240, 240, 240))
                 d.point((gx + 1, gy - 2), fill=(240, 50, 50))
+    if full:
+        d.line([px(*p) for p in CIRCUIT], fill=PARK_ROAD, width=1)   # Circuit Drive (0.9.34)
     for ring in feat.get("water", []):
         if len(ring) >= 3:
             d.polygon(sc(ring), fill=WATER, outline=SHORE)
