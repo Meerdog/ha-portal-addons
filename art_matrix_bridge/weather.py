@@ -382,6 +382,12 @@ class Weather:
         if porch is not None:
             out["station"] = porch
             self.station.onto_picture(out)
+        # the time at home, for the frame's clock: it runs this on with its own tick
+        # counter, so its own clock and time zone setting don't matter
+        tz = self._tz()
+        if tz is not None:
+            t = dt.datetime.now(tz)
+            out["now"], out["utc_off"] = int(t.timestamp()), int(t.utcoffset().total_seconds())
         return out
 
     def _map_info(self):

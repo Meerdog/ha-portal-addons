@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.37
+
+- Weather: the answer to the frame carries the time at home from Home Assistant (and its offset from UTC), so the weather mode's clock shows the right local time whatever the frame's own clock or time zone is set to. Needs Weather 0.7.7.
+
 ## 0.9.36
 
 - Birds: dark and brown birds (the American Black Duck, crow, cormorant, grackle, hawks and others) sit in a warm amber glow in the Bird gallery and as Bird of the Day, so they stand out; the rest keep the dusk blue.
