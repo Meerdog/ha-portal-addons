@@ -345,35 +345,77 @@ def art(code, which, sprites=SPRITES):
 INK = 52     # the big pictures' outline ink is darker than this; their insides were lifted above it
 
 
-def tidy_big(p):
-    """0.9.34: take the dark outline off a big picture, so every bird looks alike (some pictures
-    came with a heavy outline, some with none) and none shows a black ring against the glow.
-    A dark edge pixel goes when a lighter part of the bird is next to it; thin dark parts (legs,
-    feet, twigs) and dark patches stay, lifted so they light like the rest of the bird."""
-    p = p.convert("RGBA")
+RIM = 0.62    # 0.9.35: an outline pixel becomes the body colour next to it, this much darker...
+RIM_LIT = 70  # ...but never dimmer than this, so the edge still lights and the shape stays smooth
+
+
+def smooth_edge(p):
+    """0.9.35: a smoother outline for a big picture: lone stray pixels off the edge go, and
+    one-pixel notches in the edge are filled with the colour around them. Thin parts (legs,
+    feet, a beak) keep their pixels: a pixel goes only when it touches nothing at all."""
+    p = p.copy()
     w, h = p.size
     for _ in range(2):
         px = p.load()
-        out = p.copy()
-        o = out.load()
-        n = 0
+        solid = lambda x, y: 0 <= x < w and 0 <= y < h and px[x, y][3] >= 128
+        drop, fill = [], []
         for y in range(h):
             for x in range(w):
-                c = px[x, y]
-                if c[3] < 128 or max(c[:3]) >= INK:
-                    continue
-                nb = [px[x + dx, y + dy] if 0 <= x + dx < w and 0 <= y + dy < h else (0, 0, 0, 0)
-                      for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
-                clear = [q[3] < 128 for q in nb]
-                if not any(clear) or (clear[0] and clear[1]) or (clear[2] and clear[3]):
-                    continue
-                if any(q[3] >= 128 and max(q[:3]) >= INK + 6 for q in nb):
-                    o[x, y] = (0, 0, 0, 0)
-                    n += 1
-        p = out
-        if not n:
+                n4 = [(x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)) if solid(x + dx, y + dy)]
+                n8 = sum(solid(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
+                if solid(x, y):
+                    if n8 == 0:
+                        drop.append((x, y))
+                elif len(n4) >= 3:
+                    cs = [px[q] for q in n4]
+                    fill.append(((x, y), tuple(round(sum(c[i] for c in cs) / len(cs)) for i in range(3)) + (255,)))
+        for q in drop:
+            px[q] = (0, 0, 0, 0)
+        for q, c in fill:
+            px[q] = c
+        if not drop and not fill:
             break
+    return p
+
+
+def tidy_big(p):
+    """0.9.35: a big picture's dark outline turned into a slightly darker rim of the bird's own
+    colour. 0.9.34 took the outline away, which left ragged edges (the outline was what kept the
+    shape smooth); now the shape stays, and no bird shows a black ring against the glow.
+    Thin dark parts (legs, feet, twigs) and dark patches stay, lifted so they light."""
+    p = smooth_edge(p.convert("RGBA"))
+    w, h = p.size
     px = p.load()
+    solid = lambda x, y: 0 <= x < w and 0 <= y < h and px[x, y][3] >= 128
+    dark = lambda c: c[3] >= 128 and max(c[:3]) < INK
+    N8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    done = set()
+    edge = set()
+    for y in range(h):
+        for x in range(w):
+            if dark(px[x, y]) and any(not solid(x + dx, y + dy) for dx, dy in N8[:4]):
+                edge.add((x, y))
+    for _ in range(2):                       # the outline is one or two pixels thick
+        new = {}
+        for x, y in edge:
+            body = [px[x + dx, y + dy] for dx, dy in N8
+                    if solid(x + dx, y + dy) and (x + dx, y + dy) not in done and (x + dx, y + dy) not in edge
+                    and max(px[x + dx, y + dy][:3]) >= INK + 6]
+            if not body:
+                continue
+            r, g, b = (sum(q[i] for q in body) / len(body) * RIM for i in range(3))
+            m = max(r, g, b, 1)
+            if m < RIM_LIT:
+                k = RIM_LIT / m
+                r, g, b = r * k, g * k, b * k
+            new[(x, y)] = (min(255, round(r)), min(255, round(g)), min(255, round(b)), 255)
+        for (x, y), c in new.items():
+            px[x, y] = c
+        done |= set(new)
+        edge = {(x + dx, y + dy) for x, y in new for dx, dy in N8[:4]
+                if solid(x + dx, y + dy) and dark(px[x + dx, y + dy]) and (x + dx, y + dy) not in done}
+        if not edge:
+            break
     for y in range(h):
         for x in range(w):
             c = px[x, y]
@@ -451,14 +493,9 @@ STAR_RGB = (255, 215, 40)
 
 
 def star(im, cx, cy, rgb=STAR_RGB):
-    """A five-pointed star, five pixels across, on a dark edge so it shows on any map."""
+    """A five-pointed star, five pixels across (0.9.35: no dark edge round it)."""
     px = im.load()
     pts = [(cx - 2 + x, cy - 2 + y) for y, row in enumerate(STAR) for x, c in enumerate(row) if c == "#"]
-    for x, y in pts:
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if 0 <= x + dx < im.width and 0 <= y + dy < im.height and (x + dx, y + dy) not in pts:
-                    px[x + dx, y + dy] = (0, 0, 0, 255)
     for x, y in pts:
         if 0 <= x < im.width and 0 <= y < im.height:
             px[x, y] = rgb + (255,)
@@ -510,18 +547,17 @@ def compose_card(base_small, b, hero, n=128):
         hero = hero.resize((hero.width * k, hero.height * k), Image.NEAREST)
     room = CARD_TEXT_Y - 2 - top
     if hero.height > room:
-        hero = hero.copy()
-        hero.thumbnail((hero.width, room), Image.LANCZOS)
-        hero.putalpha(hero.getchannel("A").point(lambda v: 255 if v > 110 else 0))
+        k = room / hero.height             # 0.9.35: shrunk the way the lineup does, so edges stay clean
+        hero = hero.convert("RGBa").resize((max(1, round(hero.width * k)), room), Image.BOX).convert("RGBA")
+        hero.putalpha(hero.getchannel("A").point(lambda v: 255 if v > 64 else 0))
     hx = max(2, (ix - 2 - hero.width) // 2) if hero.width <= ix - 4 else (n - hero.width) // 2
     hy = max(top, CARD_TEXT_Y - 2 - hero.height)
     bb = hero.getchannel("A").getbbox()
     if bb:
-        # 0.9.34: a wider, taller teal-blue glow that runs on behind the little map
-        glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 1,
-             glow_rgb=CARD_GLOW, pad=CARD_GLOW_PAD, peak=CARD_GLOW_PEAK, lit=CARD_GLOW_LIT,
-             ceiling=CARD_GLOW_TOP, free=True)
-    hero = lift_dark(hero, CARD_FLOOR, CARD_KNEE)
+        # 0.9.35: back to 0.9.33's dusk-blue glow (0.9.34's teal one was too bright)
+        glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 2,
+             right=ix - 2 if hero.width <= ix - 4 else None, pad=11, peak=CARD_GLOW_PEAK,
+             lit=CARD_GLOW_LIT, ceiling=top - 2)
     # 0.9.34: a thin light-yellow edge round the little map
     ImageDraw.Draw(im).rectangle((ix - 1, iy - 1, ix + inset.width, iy + inset.height), outline=CARD_EDGE + (255,))
     im.alpha_composite(inset, (ix, iy))
@@ -537,12 +573,7 @@ CARD_TITLE_Y = 2      # 0.9.33: the frame writes "Bird of the Day" here, across 
 CARD_HERO_TOP = 14    # the bird and the small map start below the title
 CARD_GLOW_PEAK = 150  # 0.9.33: brighter than the gallery's, so it still shows with the frame turned down
 CARD_GLOW_LIT = 90    # the faintest glow drawn: about what still lights at 70% brightness
-CARD_GLOW = (0.55, 0.95, 1.0)   # 0.9.34: teal-blue
-CARD_GLOW_PAD = 16    # 0.9.34: wider and taller than before (11)
-CARD_GLOW_TOP = 12    # the glow may rise to just under the title
 CARD_EDGE = (175, 165, 95)      # the little map's thin light-yellow edge
-CARD_FLOOR = 74       # 0.9.34: the darkest a bird of the day is drawn, so dark birds (the black duck) show on the glow
-CARD_KNEE = 112      # ...brightness 0..CARD_KNEE is spread over CARD_FLOOR..CARD_KNEE, so the shading stays
 GALLERY_TEXT_Y = 106     # the gallery's words start here; the bird sits above
 
 

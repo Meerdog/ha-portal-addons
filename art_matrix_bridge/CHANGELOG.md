@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.35
+
+- Birds: the bird of the day's glow is back to 0.9.33's dusk blue (0.9.34's teal was too bright and washed the American Black Duck out); the light-yellow edge round the little map stays.
+- Birds: big birds keep clean, smooth edges. In place of the dark outline, each edge pixel takes a darker shade of the colour next to it, and stray pixels along the edge are smoothed out. The bird of the day is shrunk the same careful way as the side-by-side view.
+- Birds: the yellow star on the little map has no dark border.
+- Birds: a new, cleaner picture of the Northern Cardinal.
+- With Birds 0.6.1 (release 50), the map and side-by-side views move on right after their last bird, and views fade in and out.
+
 ## 0.9.34
 
 - Birds: pictures of the Green-winged Teal and the American Herring Gull (also found as Herring Gull).
