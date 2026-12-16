@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.36
+
+- Birds: dark and brown birds (the American Black Duck, crow, cormorant, grackle, hawks and others) sit in a warm amber glow in the Bird gallery and as Bird of the Day, so they stand out; the rest keep the dusk blue.
+- Birds: map birds have a one-pixel edge (their own); 0.9.32's extra dark edge made it two.
+- Birds: the side-by-side picture leaves room at the top for the day, which Birds 0.7.0 writes on a light band.
+
 ## 0.9.35
 
 - Birds: the bird of the day's glow is back to 0.9.33's dusk blue (0.9.34's teal was too bright and washed the American Black Duck out); the light-yellow edge round the little map stays.

@@ -479,6 +479,10 @@ def outlined(p):
     """The picture with a one-pixel dark edge round it (0.9.32), so a pale bird stands apart
     from water or grass: on the panel the edge is unlit LEDs."""
     a = p.getchannel("A").point(lambda v: 255 if v > 100 else 0)
+    if own_edge_dark(p):                # 0.9.36: the picture has its own dark edge; a second made it 2 px
+        out = Image.new("RGBA", (p.width + 2, p.height + 2), (0, 0, 0, 0))
+        out.alpha_composite(p, (1, 1))
+        return out
     big = Image.new("L", (p.width + 2, p.height + 2), 0)
     big.paste(a, (1, 1))
     edge = big.filter(ImageFilter.MaxFilter(3))
@@ -486,6 +490,16 @@ def outlined(p):
     out.paste(Image.new("RGBA", big.size, (0, 0, 0, 255)), (0, 0), edge)
     out.alpha_composite(p, (1, 1))
     return out
+
+
+def own_edge_dark(p):
+    """True when most of the picture's edge pixels are already dark (the map art drawn with an outline)."""
+    px = p.convert("RGBA").load()
+    W, H = p.size
+    solid = lambda x, y: 0 <= x < W and 0 <= y < H and px[x, y][3] > 100
+    edge = [(x, y) for y in range(H) for x in range(W) if solid(x, y)
+            and not all(solid(x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)))]
+    return bool(edge) and sum(max(px[x, y][:3]) < 60 for x, y in edge) > len(edge) / 2
 
 
 STAR = ("..#..", "#####", ".###.", ".#.#.", "#...#")
@@ -521,7 +535,7 @@ def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, rig
     else:
         rx = max(4, min((w + m) / 2, cx - left, right - cx))
         ry = max(4, min((h + m) / 2, cy - ceiling, top - cy))
-        lo = (lit or LIT) / min(glow_rgb)
+        lo = (lit or LIT) / min(glow_rgb[:2])    # 0.9.36: the warm glow lets blue go unlit
     px = im.load()
     for y in range(max(0, int(cy - ry), ceiling), min(im.height, int(cy + ry) + 1, top)):
         for x in range(max(0, int(cx - rx), left), min(n, int(cx + rx) + 1, right)):
@@ -557,7 +571,7 @@ def compose_card(base_small, b, hero, n=128):
         # 0.9.35: back to 0.9.33's dusk-blue glow (0.9.34's teal one was too bright)
         glow(im, (hx + bb[0], hy + bb[1], hx + bb[2], hy + bb[3]), CARD_TEXT_Y - 2,
              right=ix - 2 if hero.width <= ix - 4 else None, pad=11, peak=CARD_GLOW_PEAK,
-             lit=CARD_GLOW_LIT, ceiling=top - 2)
+             lit=CARD_GLOW_LIT, ceiling=top - 2, glow_rgb=glow_for(hero))
     # 0.9.34: a thin light-yellow edge round the little map
     ImageDraw.Draw(im).rectangle((ix - 1, iy - 1, ix + inset.width, iy + inset.height), outline=CARD_EDGE + (255,))
     im.alpha_composite(inset, (ix, iy))
@@ -593,14 +607,26 @@ def gallery_names():
 
 GALLERY_GLOW = (0.80, 0.88, 1.0)      # a dusk blue; every channel stays above the LEDs' dim limit
 GALLERY_PEAK = 125
+WARM_GLOW = (1.0, 0.70, 0.42)          # 0.9.36: warm amber behind dark and brown birds
+WARM_BELOW = 75       # a bird whose middle brightness is below this gets the warm glow
+
+
+def glow_for(hero):
+    """0.9.36: the glow colour for a bird: warm amber for dark and brown birds (the black duck,
+    crow, cormorant, grackle, hawks), so they stand out; the dusk blue for the rest."""
+    lit = sorted(max(q[:3]) for q in hero.convert("RGBA").getdata() if q[3] > 100 and max(q[:3]) >= INK)
+    if lit and lit[len(lit) // 2] < WARM_BELOW:
+        return WARM_GLOW
+    return GALLERY_GLOW
 LIT = 62                               # channels much below ~60 don't light the panel at all
 BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 
 
-def compose_gallery(hero, n=128, top=GALLERY_TEXT_Y - 2, glow=GALLERY_GLOW, peak=GALLERY_PEAK, pad=12, inner=0.62):
+def compose_gallery(hero, n=128, top=GALLERY_TEXT_Y - 2, glow=None, peak=GALLERY_PEAK, pad=12, inner=0.62):
     """A gallery page's picture: the bird in a soft oval of dusk light that fades out to black,
     centred above the words. The middle of the oval is a smooth gradient that stays lit; its
     outer part thins out as a fine dither, since the panel can't show light dimmer than that."""
+    glow = glow or glow_for(hero)
     room = top - 2
     if hero.width > n - 4 or hero.height > room:
         hero = hero.copy()
@@ -617,7 +643,7 @@ def compose_gallery(hero, n=128, top=GALLERY_TEXT_Y - 2, glow=GALLERY_GLOW, peak
         m = max(w, h)
         rx = min((w + m) / 2, cx, n - cx)           # halfway between the bird's shape and a circle
         ry = min((h + m) / 2, cy, top - cy)
-        lo = LIT / min(glow)
+        lo = LIT / min(glow[:2])
         px = im.load()
         for y in range(max(0, int(cy - ry)), min(n, int(cy + ry) + 1)):
             for x in range(max(0, int(cx - rx)), min(n, int(cx + rx) + 1)):
@@ -634,8 +660,8 @@ def compose_gallery(hero, n=128, top=GALLERY_TEXT_Y - 2, glow=GALLERY_GLOW, peak
 
 INSET = 38
 LINEUP = 6            # 0.9.33: yesterday's birds side by side, larger than on the map
-LINEUP_TOP = 2
-LINEUP_ROW = 54       # each row's height; the frame writes the picked-out bird's name below both rows
+LINEUP_TOP = 10      # 0.9.36: room above for the date (Birds 0.7.0 writes it on a light band)
+LINEUP_ROW = 49       # each row's height; the frame writes the picked-out bird's name below both rows
 LINEUP_TEXT_Y = 109
 
 
@@ -980,7 +1006,7 @@ class Birds:
                 "pick": None if not self.pick else {k: self.pick.get(k) for k in
                                                      ("code", "name", "sci", "where", "notable", "count", "lists",
                                                       "first", "big_art")},
-                "text_y": CARD_TEXT_Y, "title_y": CARD_TITLE_Y, "lineup_text_y": LINEUP_TEXT_Y,
+                "text_y": CARD_TEXT_Y, "title_y": CARD_TITLE_Y, "lineup_text_y": LINEUP_TEXT_Y, "lineup_top": LINEUP_TOP,
                 "credit": "eBird", "train": self.train,
                 "v": abs(hash(self.art_sig)) % 100000 if self.art_sig else 0}
 
