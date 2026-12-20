@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.38
+
+- Birds: on the side-by-side view each bird stands on its own light blue tile, so brown and dark birds no longer sit on black. Birds 0.8.0 lights the edge of the tile whose bird is being named.
+- Birds: the answer to the frame says where the Bird of the Day's star is on its page, so Birds 0.8.0 can make it pulse.
+
 ## 0.9.37
 
 - Weather: the answer to the frame carries the time at home from Home Assistant (and its offset from UTC), so the weather mode's clock shows the right local time whatever the frame's own clock or time zone is set to. Needs Weather 0.7.7.

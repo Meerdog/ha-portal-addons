@@ -548,7 +548,7 @@ def glow(im, box, top, glow_rgb=None, peak=None, pad=12, inner=0.62, left=0, rig
             px[x, y] = (int(glow_rgb[0] * v), int(glow_rgb[1] * v), int(glow_rgb[2] * v), 255)
 
 
-def compose_card(base_small, b, hero, n=128):
+def compose_card(base_small, b, hero, n=128, star_at=None):
     """The bird of the day page's picture: the bird big in a soft glow, a small map with a
     yellow star where it was seen. Words are drawn by the frame itself: the title "Bird of the
     Day" above (0.9.33, at CARD_TITLE_Y) and the name and details below y=CARD_TEXT_Y."""
@@ -578,6 +578,8 @@ def compose_card(base_small, b, hero, n=128):
     s = inset.width / 128
     cx, cy = birds_map.px(b["lat"], b["lng"])
     star(im, round(ix + cx * s), round(iy + cy * s))
+    if star_at is not None:          # 0.9.38: the frame makes the star pulse, so it needs to know where
+        star_at[:] = [round(ix + cx * s), round(iy + cy * s)]
     im.alpha_composite(hero, (hx, hy))
     return im.convert("RGB")
 
@@ -715,9 +717,34 @@ def lineup_picture(p, w, h):
     return p
 
 
-def compose_lineup(pics, n=128):
+LINEUP_BG = "tile"     # 0.9.38: what the six birds stand on: "tile", "glow", "panel" or "" (black)
+LINEUP_TILE = (92, 122, 160)    # a light dusk blue; every channel lights at the frame's 70%
+LINEUP_TILE_EDGE = (120, 150, 190)
+
+
+def _round_rect(im, box, rgb, r=3, edge=None):
+    """A filled rectangle with its corners cut round, and a 1 px lighter edge if asked."""
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle(box, radius=r, fill=rgb + (255,), outline=(edge + (255,)) if edge else None)
+
+
+def lineup_backing(im, cells, style):
+    """0.9.38: something behind each bird so brown and dark birds don't sit on black.
+    cells: [(x0, y0, x1, y1)] for each bird's cell."""
+    if style == "panel" and cells:
+        x0 = min(c[0] for c in cells); y0 = min(c[1] for c in cells)
+        x1 = max(c[2] for c in cells); y1 = max(c[3] for c in cells)
+        _round_rect(im, (x0, y0, x1, y1), LINEUP_TILE, r=4, edge=LINEUP_TILE_EDGE)
+    elif style == "tile":
+        for c in cells:
+            _round_rect(im, c, LINEUP_TILE, r=3, edge=LINEUP_TILE_EDGE)
+
+
+def compose_lineup(pics, n=128, style=None, cells_out=None):
     """Up to six birds in two rows of three, each standing on the bottom of its cell; returns
-    (picture, [(x, y, w, h)]) with each bird's box."""
+    (picture, [(x, y, w, h)]) with each bird's box. 0.9.38: each bird on a light blue tile, whose
+    corners (x0, y0, x1, y1) go into cells_out if given."""
+    style = LINEUP_BG if style is None else style
     im = Image.new("RGBA", (n, n), (0, 0, 0, 255))
     k = len(pics)
     rows = [pics[:3], pics[3:]] if k > 3 else [pics]
@@ -725,7 +752,7 @@ def compose_lineup(pics, n=128):
         rows = [pics[:2], pics[2:]]
     elif k == 5:
         rows = [pics[:3], pics[3:]]
-    boxes = []
+    boxes, cells, spots = [], [], []
     for r, row in enumerate(rows):
         cw = n // 3 if len(row) >= 3 else (44 if len(row) == 2 else 60)
         x_left = (n - cw * len(row)) // 2
@@ -733,8 +760,19 @@ def compose_lineup(pics, n=128):
         for c, p in enumerate(row):
             x = x_left + c * cw + (cw - p.width) // 2
             y = y_top + LINEUP_ROW - 3 - p.height
-            im.alpha_composite(p, (x, y))
+            spots.append((p, x, y))
             boxes.append((x, y, p.width, p.height))
+            cells.append((x_left + c * cw + 1, y_top + 1, x_left + (c + 1) * cw - 2, y_top + LINEUP_ROW - 1))
+    lineup_backing(im, cells, style)
+    if cells_out is not None:
+        cells_out[:] = cells if style in ("tile", "glow") else []
+    for (p, x, y), (cx0, cy0, cx1, cy1) in zip(spots, cells):
+        if style == "glow":
+            bb = p.getchannel("A").getbbox()
+            if bb:
+                glow(im, (x + bb[0], y + bb[1], x + bb[2], y + bb[3]), cy1 + 1, pad=6, left=cx0,
+                     right=cx1 + 1, ceiling=cy0, peak=CARD_GLOW_PEAK, lit=CARD_GLOW_LIT)
+        im.alpha_composite(p, (x, y))
     return im.convert("RGB"), boxes
 
 
@@ -770,6 +808,7 @@ class Birds:
         self.map_png = None
         self.card_png = None
         self.lineup_png = None
+        self.star = None          # 0.9.38: where the bird of the day's star is on its page
         self.art_sig = None
         self.gallery_cache = {}
         self.fetched_at = 0.0
@@ -925,7 +964,9 @@ class Birds:
             if hero is None:
                 hero = art_for(self.pick, "map", self.sprites) or silhouette(self.pick["family"],
                                                                                   self.pick["notable"])
-            self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero))
+            spot = []
+            self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero, star_at=spot))
+            self.star = spot or None
         missing = [b["name"] for b in self.chosen if not b.get("art")]
         if missing:
             LOG.info("birds: no picture yet for %s", ", ".join(missing))
@@ -934,6 +975,7 @@ class Birds:
         line = line[:LINEUP]
         for b in self.chosen:
             b["lbox"] = None
+            b["lcell"] = None
         if line:
             lpics = []
             for b in line:
@@ -947,9 +989,11 @@ class Birds:
                     p = silhouette(b["family"], b["notable"])
                     p = p.resize((p.width * 3, p.height * 3), Image.NEAREST)
                 lpics.append(lineup_picture(p, 40, LINEUP_ROW - 6))
-            im, lboxes = compose_lineup(lpics)
-            for b, box in zip(line, lboxes):
+            cells = []
+            im, lboxes = compose_lineup(lpics, cells_out=cells)
+            for k, (b, box) in enumerate(zip(line, lboxes)):
                 b["lbox"] = list(box)
+                b["lcell"] = list(cells[k]) if k < len(cells) else None   # 0.9.38: the frame outlines it
             self.lineup_png = png(im)
         self.art_sig = sig
 
@@ -1002,11 +1046,12 @@ class Birds:
         self.draw() if self.chosen else None
         return {"status": self.status, "day": self.day, "map_source": self.map.source,
                 "birds": [{k: b.get(k) for k in ("code", "name", "where", "notable", "count", "lists", "box",
-                                                  "art", "first", "lbox")} for b in self.chosen],
+                                                  "art", "first", "lbox", "lcell")} for b in self.chosen],
                 "pick": None if not self.pick else {k: self.pick.get(k) for k in
                                                      ("code", "name", "sci", "where", "notable", "count", "lists",
                                                       "first", "big_art")},
                 "text_y": CARD_TEXT_Y, "title_y": CARD_TITLE_Y, "lineup_text_y": LINEUP_TEXT_Y, "lineup_top": LINEUP_TOP,
+                "star": self.star if self.pick else None,
                 "credit": "eBird", "train": self.train,
                 "v": abs(hash(self.art_sig)) % 100000 if self.art_sig else 0}
 
