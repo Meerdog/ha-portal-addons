@@ -338,7 +338,7 @@ def art(code, which, sprites=SPRITES):
                 p = Image.open(path).convert("RGBA")
             except Exception:   # noqa: BLE001
                 continue
-            return tidy_big(p) if which == "big" else p
+            return tidy_big(p) if which in ("big", "small") else p
     return None
 
 
@@ -979,7 +979,8 @@ class Birds:
         if line:
             lpics = []
             for b in line:
-                p = art_for(b, "big", self.sprites)
+                # 0.9.39: a picture drawn at the tiles' own size, where there is one (the wood duck)
+                p = art_for(b, "small", self.sprites) or art_for(b, "big", self.sprites)
                 if p is None:
                     p = art_for(b, "map", self.sprites)
                     if p is not None:

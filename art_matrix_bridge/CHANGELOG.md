@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.39
+
+- Birds: a new American Black Duck, redrawn for the LED panel: a warm mid-brown body with rows of lighter feather edges and a pale head, in place of the near-black body that hardly lit. The six-bird view uses a copy drawn at the tiles' own size.
+- Birds: a new wood duck, redrawn for the LED panel: a bright green and violet crest, clear white face stripes, a blue back and gold flanks in place of the dark grey body that showed as a black slab. The six-bird view uses a copy drawn at the tiles' own size, so the face stripes and eye stay crisp.
+
 ## 0.9.38
 
 - Birds: on the side-by-side view each bird stands on its own light blue tile, so brown and dark birds no longer sit on black. Birds 0.8.0 lights the edge of the tile whose bird is being named.
