@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.40
+
+- Birds: twelve birds that came out too dark on the LED panel are redrawn so every part lights: Bald Eagle, American Crow, European Starling, Common Grackle, Red-winged Blackbird, Brown-headed Cowbird, Double-crested Cormorant, Eastern Screech-Owl, Turkey Vulture, Ring-necked Duck, Hooded Merganser and Eastern Towhee. Dark feathers now show as deep blues, browns and greens with lighter feather edges instead of black. Each has a copy drawn at the six-bird tiles' own size.
+- Birds: a detailed Red Crossbill (it had no picture of its own), with tile-size and map copies.
+
 ## 0.9.39
 
 - Birds: a new American Black Duck, redrawn for the LED panel: a warm mid-brown body with rows of lighter feather edges and a pale head, in place of the near-black body that hardly lit. The six-bird view uses a copy drawn at the tiles' own size.

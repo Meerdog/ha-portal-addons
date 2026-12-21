@@ -3,6 +3,7 @@
  "American Coot": "amecoo",
  "American Crow": "amecro",
  "American Goldfinch": "amegfi",
+ "American Herring Gull": "amhgul1",
  "American Redstart": "amered",
  "American Robin": "amerob",
  "American Tree Sparrow": "amtspa",
@@ -57,8 +58,10 @@
  "Great Egret": "greegr",
  "Great Horned Owl": "grhowl",
  "Green Heron": "grnher",
+ "Green-winged Teal": "gnwtea",
  "Hairy Woodpecker": "haiwoo",
  "Hermit Thrush": "herthr",
+ "Herring Gull": "amhgul1",
  "Hooded Merganser": "hoomer",
  "House Finch": "houfin",
  "House Sparrow": "houspa",
@@ -81,6 +84,7 @@
  "Palm Warbler": "palwar",
  "Pied-billed Grebe": "pibgre",
  "Pine Warbler": "pinwar",
+ "Red Crossbill": "redcro",
  "Red-bellied Woodpecker": "rebwoo",
  "Red-breasted Nuthatch": "rebnut",
  "Red-eyed Vireo": "reevir1",
@@ -111,8 +115,5 @@
  "Wood Thrush": "woothr",
  "Yellow Warbler": "yelwar",
  "Yellow-bellied Sapsucker": "yebsap",
- "Yellow-rumped Warbler": "yerwar",
- "Green-winged Teal": "gnwtea",
- "Herring Gull": "amhgul1",
- "American Herring Gull": "amhgul1"
+ "Yellow-rumped Warbler": "yerwar"
 }
