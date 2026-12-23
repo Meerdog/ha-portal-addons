@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.41
+
+- Birds: 122 more birds from around Jamaica Pond, the Arboretum, Franklin Park and Forest Hills get a picture, so the map, the six-bird tiles, Bird of the Day and the bird gallery can show them: rails, shorebirds, gulls and terns, loons and grebes, more ducks, geese and swans, herons, hawks, owls, falcons, flycatchers, vireos, swallows, finches, sparrows and 16 more warblers. Gemini drew them four to a sheet; the add-on cuts each sheet into one picture per bird (big, tile-size and map-size) the first time it starts, from the sheets in /share/art_matrix/sprites.
+- Birds: a bird that still has no picture of its own now shows a soft blue-grey stand-in shaped like its family (songbird, duck, gull, hawk, owl, heron, sandpiper or woodpecker) in place of the plain little shape.
+- Birds: eBird's newer names (Northern House Wren, Northern Yellow Warbler, Eastern Warbling Vireo, Black-crowned Night Heron) find their pictures too.
+
 ## 0.9.40
 
 - Birds: twelve birds that came out too dark on the LED panel are redrawn so every part lights: Bald Eagle, American Crow, European Starling, Common Grackle, Red-winged Blackbird, Brown-headed Cowbird, Double-crested Cormorant, Eastern Screech-Owl, Turkey Vulture, Ring-necked Duck, Hooded Merganser and Eastern Towhee. Dark feathers now show as deep blues, browns and greens with lighter feather edges instead of black. Each has a copy drawn at the six-bird tiles' own size.

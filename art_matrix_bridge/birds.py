@@ -32,7 +32,7 @@ Bird pictures are Gemini pixel art made with the add-on's sprite art requests
 (spriteart.py) under fixed names, so nothing here spends money:
     bird-<eBird species code>-map   a 16x14 sprite for the map
     bird-<eBird species code>-big   about 80x64 for the bird of the day page
-A bird without one is drawn as a plain silhouette until it has one.
+A bird without one is drawn as a soft blue-grey stand-in shaped like its family until it has one.
 
 Places: a checklist made at a birding hotspot is placed where the hotspot is.
 One made at a private place (someone's yard) is moved to a 400 m grid and
@@ -46,11 +46,13 @@ import logging
 import math
 import os
 import random
+import re
 import time
 
 import aiohttp
 from PIL import Image, ImageDraw, ImageFilter
 
+import birdcut
 import birds_map
 
 LOG = logging.getLogger("art_matrix_bridge")
@@ -263,8 +265,55 @@ OWL = ["h.....h", "hhhhhhh", "hxexexh", "hhhkhhh", "wbbbbbw", "wbbbbbw", ".l...l
 TALL = ["..hhk", "..he.", "..h..", ".wwb.", "wwwb.", ".wb..", ".l...", ".l...", ".l..."]
 
 
-def silhouette(family, notable=False):
-    """A plain stand-in bird for one that has no picture yet."""
+def standin_kind(family, name=""):
+    """0.9.41: which drawn stand-in suits a bird's family (eBird's familyComName), or its name."""
+    f = f"{family} {name}".lower()
+    for kind, words in (("owl", ("owl",)),
+                        ("wood", ("woodpecker", "sapsucker", "flicker")),
+                        ("heron", ("heron", "egret", "bittern", "ibis", "crane", "stork", "spoonbill")),
+                        ("shore", ("sandpiper", "plover", "oystercatcher", "stilt", "avocet", "phalarope",
+                                   "yellowlegs", "snipe", "dowitcher", "godwit", "curlew", "whimbrel")),
+                        ("gull", ("gull", "tern", "skimmer", "jaeger", "kittiwake", "shearwater", "petrel",
+                                  "gannet", "pelican", "alcid", "auk", "murre", "frigatebird", "booby")),
+                        ("hawk", ("hawk", "eagle", "falcon", "vulture", "osprey", "kite", "harrier", "caracara",
+                                  "kestrel", "merlin", "goshawk")),
+                        ("duck", ("duck", "geese", "goose", "swan", "waterfowl", "loon", "grebe", "rail",
+                                  "gallinule", "coot", "cormorant", "merganser", "teal", "scoter", "eider"))):
+        if any(re.search(r"\b" + w + r"s?\b", f) for w in words):   # whole words: "waterfowl" isn't an owl
+            return kind
+    return "song"
+
+
+STANDINS = {}
+
+
+def standin(family, which="map", name=""):
+    """0.9.41: a drawn stand-in bird (soft blue-grey, no markings) shaped like the bird's family,
+    for a bird with no picture yet; which is "map" (about 16x14), "small" (tiles) or "big"."""
+    key = (standin_kind(family, name), which)
+    if key not in STANDINS:
+        path = os.path.join(BUNDLED, "standin", f"{key[0]}-{which}.png")
+        try:
+            STANDINS[key] = Image.open(path).convert("RGBA")
+        except Exception:   # noqa: BLE001
+            STANDINS[key] = None
+    p = STANDINS[key]
+    return p.copy() if p is not None else None
+
+
+def silhouette(family, notable=False, which="map", name=""):
+    """A stand-in bird for one that has no picture yet: since 0.9.41 the drawn family stand-in,
+    else the old plain pixel shape."""
+    p = standin(family, which, name)
+    if p is not None:
+        if notable and which == "map":
+            p.load()[0, p.height - 1] = GOLD + (255,)
+        return p
+    return _plain_silhouette(family, notable)
+
+
+def _plain_silhouette(family, notable=False):
+    """The plain stand-in bird (before 0.9.41)."""
     f = (family or "").lower()
     if "duck" in f or "geese" in f or "waterfowl" in f or "loon" in f or "grebe" in f:
         tpl = DUCK
@@ -292,14 +341,18 @@ def silhouette(family, notable=False):
 
 
 BUNDLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "birdart")
+FILLS = os.path.join(BUNDLED, "fills.json")   # 0.9.41: which birds are on which Gemini sheet
 
 
 def _art_names():
     try:
         with open(os.path.join(BUNDLED, "names.json")) as f:
-            return {k.lower(): v for k, v in json.load(f).items()}
+            names = {k.lower(): v for k, v in json.load(f).items()}
     except (OSError, ValueError):
-        return {}
+        names = {}
+    for code, name in birdcut.fill_names(FILLS).items():   # 0.9.41
+        names.setdefault(name.lower(), code)
+    return names
 
 
 ART_NAMES = None
@@ -331,6 +384,7 @@ def art(code, which, sprites=SPRITES):
     except (OSError, ValueError):
         pass
     tries.append(os.path.join(BUNDLED, f"{code}-{which}.png"))
+    tries.append(os.path.join(sprites, birdcut.CUT, f"{code}-{which}.png"))   # 0.9.41: cut from the sheets
     tries.append(os.path.join(folder, "sprite_1.png"))
     for path in tries:
         if os.path.exists(path):
@@ -593,8 +647,16 @@ CARD_EDGE = (175, 165, 95)      # the little map's thin light-yellow edge
 GALLERY_TEXT_Y = 106     # the gallery's words start here; the bird sits above
 
 
-def gallery_names():
-    """{code: common name} for every bird that ships with a big picture."""
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
+
+
+def gallery_names(sprites=SPRITES):
+    """{code: common name} for every bird with a big picture: those that ship with the add-on and,
+    since 0.9.41, those cut from the Gemini sheets in /share."""
     try:
         with open(os.path.join(BUNDLED, "names.json")) as f:
             names = {v: k for k, v in json.load(f).items()}
@@ -604,7 +666,16 @@ def gallery_names():
         files = os.listdir(BUNDLED)
     except OSError:
         files = []
-    return {f[:-8]: names.get(f[:-8], f[:-8]) for f in sorted(files) if f.endswith("-big.png")}
+    out = {f[:-8]: names.get(f[:-8], f[:-8]) for f in sorted(files) if f.endswith("-big.png")}
+    try:                                   # 0.9.41: and every bird cut from the Gemini sheets
+        cut = os.listdir(os.path.join(sprites, birdcut.CUT))
+    except OSError:
+        cut = []
+    fills = birdcut.fill_names(FILLS)
+    for f in sorted(cut):
+        if f.endswith("-big.png") and f[:-8] not in out:
+            out[f[:-8]] = fills.get(f[:-8]) or names.get(f[:-8], f[:-8])
+    return dict(sorted(out.items(), key=lambda kv: kv[1].lower()))
 
 
 GALLERY_GLOW = (0.80, 0.88, 1.0)      # a dusk blue; every channel stays above the LEDs' dim limit
@@ -952,7 +1023,7 @@ class Birds:
             p = art_for(b, "map", self.sprites)
             if p is not None and (p.width > 24 or p.height > 20):
                 p.thumbnail((24, 20), Image.NEAREST)
-            pics.append(p if p is not None else silhouette(b["family"], b["notable"]))
+            pics.append(p if p is not None else silhouette(b["family"], b["notable"], "map", b.get("name", "")))
             b["art"] = p is not None
         im, boxes = compose_map(base, self.chosen, pics)
         for b, box in zip(self.chosen, boxes):
@@ -962,8 +1033,8 @@ class Birds:
             hero = art_for(self.pick, "big", self.sprites)
             self.pick["big_art"] = hero is not None
             if hero is None:
-                hero = art_for(self.pick, "map", self.sprites) or silhouette(self.pick["family"],
-                                                                                  self.pick["notable"])
+                hero = (art_for(self.pick, "map", self.sprites)
+                        or silhouette(self.pick["family"], self.pick["notable"], "big", self.pick.get("name", "")))
             spot = []
             self.card_png = png(compose_card(self.map.picture(INSET, streets=False), self.pick, hero, star_at=spot))
             self.star = spot or None
@@ -987,6 +1058,8 @@ class Birds:
                         k = max(1, min(3, 36 // max(p.width, p.height)))
                         p = p.resize((p.width * k, p.height * k), Image.NEAREST)
                 if p is None:
+                    p = standin(b["family"], "small", b.get("name", ""))
+                if p is None:
                     p = silhouette(b["family"], b["notable"])
                     p = p.resize((p.width * 3, p.height * 3), Image.NEAREST)
                 lpics.append(lineup_picture(p, 40, LINEUP_ROW - 6))
@@ -1004,9 +1077,20 @@ class Birds:
         now = dt.datetime.now(z) if z else _now()
         return (now.date() - dt.timedelta(days=1)).isoformat(), now
 
+    async def cut_sheets(self):
+        """0.9.41: cut the Gemini bird sheets in /share into one picture per bird (only new ones)."""
+        try:
+            if await asyncio.get_running_loop().run_in_executor(None, birdcut.cut_all, self.sprites, FILLS):
+                global ART_NAMES
+                ART_NAMES = None
+                self.art_sig = None
+        except Exception:   # noqa: BLE001
+            LOG.exception("birds: cutting the bird sheets failed")
+
     async def run(self):
         if not self.enabled:
             return
+        await self.cut_sheets()
         if self.last and self.last.get("birds"):
             self.chosen = self.last["birds"]
             self.pick = next((b for b in self.chosen if b["code"] == self.last.get("pick")), None)
@@ -1021,6 +1105,7 @@ class Birds:
                 if not self.key:
                     self.status = "needs an eBird key (ebird_api_key)"
                 elif due and (self.last or {}).get("day") != day:
+                    await self.cut_sheets()
                     self.status = "asking eBird"
                     self.calls = 0
                     self.take(await self.fetch_day(day))
@@ -1060,7 +1145,7 @@ class Birds:
     def gallery(self, today=None):
         """The gallery's birds in today's order: yesterday's birds first, then the rest in an
         order that changes each day. Each with when it was last seen here, from the log."""
-        names = gallery_names()
+        names = gallery_names(self.sprites)
         days = sorted(d for d in self.log if d != "_")
         last, count = {}, {}
         for d in days:
@@ -1080,12 +1165,13 @@ class Birds:
 
     def gallery_png(self, code):
         code = (code or "").lower()
-        if code not in gallery_names():
+        if code not in gallery_names(self.sprites):
             return None
         hero = art(code, "big", self.sprites)
         if hero is None:
             return None
-        key = (code, os.path.getmtime(os.path.join(BUNDLED, f"{code}-big.png")))
+        key = (code, _mtime(os.path.join(BUNDLED, f"{code}-big.png"))
+               or _mtime(os.path.join(self.sprites, birdcut.CUT, f"{code}-big.png")))
         got = self.gallery_cache.get(code)
         if got and got[0] == key:
             return got[1]

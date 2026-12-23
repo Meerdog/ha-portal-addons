@@ -1,0 +1,555 @@
+{
+ "about": "Dec 23 bird sheets drawn by Gemini; birds in reading order",
+ "sheets": {
+  "fill-01": [
+   [
+    "virrai",
+    "Virginia Rail"
+   ],
+   [
+    "sora",
+    "Sora"
+   ],
+   [
+    "killde",
+    "Killdeer"
+   ],
+   [
+    "sposan",
+    "Spotted Sandpiper"
+   ]
+  ],
+  "fill-02": [
+   [
+    "solsan",
+    "Solitary Sandpiper"
+   ],
+   [
+    "lesyel",
+    "Lesser Yellowlegs"
+   ],
+   [
+    "wilsni1",
+    "Wilson's Snipe"
+   ],
+   [
+    "leasan",
+    "Least Sandpiper"
+   ]
+  ],
+  "fill-03": [
+   [
+    "semsan",
+    "Semipalmated Sandpiper"
+   ],
+   [
+    "rehwoo",
+    "Red-headed Woodpecker"
+   ],
+   [
+    "amekes",
+    "American Kestrel"
+   ],
+   [
+    "merlin",
+    "Merlin"
+   ]
+  ],
+  "fill-04": [
+   [
+    "olsfly",
+    "Olive-sided Flycatcher"
+   ],
+   [
+    "yebfly",
+    "Yellow-bellied Flycatcher"
+   ],
+   [
+    "acafly",
+    "Acadian Flycatcher"
+   ],
+   [
+    "aldfly",
+    "Alder Flycatcher"
+   ]
+  ],
+  "fill-05": [
+   [
+    "leafly",
+    "Least Flycatcher"
+   ],
+   [
+    "whevir",
+    "White-eyed Vireo"
+   ],
+   [
+    "yetvir",
+    "Yellow-throated Vireo"
+   ],
+   [
+    "phivir",
+    "Philadelphia Vireo"
+   ]
+  ],
+  "fill-06": [
+   [
+    "norshr4",
+    "Northern Shrike"
+   ],
+   [
+    "horlar",
+    "Horned Lark"
+   ],
+   [
+    "banswa",
+    "Bank Swallow"
+   ],
+   [
+    "purmar",
+    "Purple Martin"
+   ]
+  ],
+  "fill-07": [
+   [
+    "nrwswa",
+    "Northern Rough-winged Swallow"
+   ],
+   [
+    "barswa",
+    "Barn Swallow"
+   ],
+   [
+    "cliswa",
+    "Cliff Swallow"
+   ],
+   [
+    "buggna",
+    "Blue-gray Gnatcatcher"
+   ]
+  ],
+  "fill-08": [
+   [
+    "winwre3",
+    "Winter Wren"
+   ],
+   [
+    "marwre",
+    "Eastern Marsh Wren"
+   ],
+   [
+    "gycthr",
+    "Gray-cheeked Thrush"
+   ],
+   [
+    "swathr",
+    "Swainson's Thrush"
+   ]
+  ],
+  "fill-09": [
+   [
+    "bohwax",
+    "Bohemian Waxwing"
+   ],
+   [
+    "amepip",
+    "American Pipit"
+   ],
+   [
+    "evegro",
+    "Evening Grosbeak"
+   ],
+   [
+    "pingro",
+    "Pine Grosbeak"
+   ]
+  ],
+  "fill-10": [
+   [
+    "purfin",
+    "Purple Finch"
+   ],
+   [
+    "redpol1",
+    "Redpoll"
+   ],
+   [
+    "whwcro",
+    "White-winged Crossbill"
+   ],
+   [
+    "pinsis",
+    "Pine Siskin"
+   ]
+  ],
+  "fill-11": [
+   [
+    "snobun",
+    "Snow Bunting"
+   ],
+   [
+    "fiespa",
+    "Field Sparrow"
+   ],
+   [
+    "whcspa",
+    "White-crowned Sparrow"
+   ],
+   [
+    "linspa",
+    "Lincoln's Sparrow"
+   ]
+  ],
+  "fill-12": [
+   [
+    "vesspa",
+    "Vesper Sparrow"
+   ],
+   [
+    "clcspa",
+    "Clay-colored Sparrow"
+   ],
+   [
+    "yebcha",
+    "Yellow-breasted Chat"
+   ],
+   [
+    "rusbla",
+    "Rusty Blackbird"
+   ]
+  ],
+  "fill-13": [
+   [
+    "easmea",
+    "Eastern Meadowlark"
+   ],
+   [
+    "woewar1",
+    "Worm-eating Warbler"
+   ],
+   [
+    "louwat",
+    "Louisiana Waterthrush"
+   ],
+   [
+    "gowwar",
+    "Golden-winged Warbler"
+   ]
+  ],
+  "fill-14": [
+   [
+    "prowar",
+    "Prothonotary Warbler"
+   ],
+   [
+    "tenwar",
+    "Tennessee Warbler"
+   ],
+   [
+    "orcwar",
+    "Orange-crowned Warbler"
+   ],
+   [
+    "conwar",
+    "Connecticut Warbler"
+   ]
+  ],
+  "fill-15": [
+   [
+    "mouwar",
+    "Mourning Warbler"
+   ],
+   [
+    "kenwar",
+    "Kentucky Warbler"
+   ],
+   [
+    "hoowar",
+    "Hooded Warbler"
+   ],
+   [
+    "camwar",
+    "Cape May Warbler"
+   ]
+  ],
+  "fill-16": [
+   [
+    "cerwar",
+    "Cerulean Warbler"
+   ],
+   [
+    "babwar",
+    "Bay-breasted Warbler"
+   ],
+   [
+    "yetwar",
+    "Yellow-throated Warbler"
+   ],
+   [
+    "prawar",
+    "Prairie Warbler"
+   ]
+  ],
+  "fill-17": [
+   [
+    "wlswar",
+    "Wilson's Warbler"
+   ],
+   [
+    "sumtan",
+    "Summer Tanager"
+   ],
+   [
+    "blugrb1",
+    "Blue Grosbeak"
+   ],
+   [
+    "dickci",
+    "Dickcissel"
+   ]
+  ],
+  "fill-18": [
+   [
+    "buwtea",
+    "Blue-winged Teal"
+   ],
+   [
+    "eurwig",
+    "Eurasian Wigeon"
+   ],
+   [
+    "amewig",
+    "American Wigeon"
+   ],
+   [
+    "norpin",
+    "Northern Pintail"
+   ]
+  ],
+  "fill-19": [
+   [
+    "canvas",
+    "Canvasback"
+   ],
+   [
+    "redhea",
+    "Redhead"
+   ],
+   [
+    "gresca",
+    "Greater Scaup"
+   ],
+   [
+    "comgol",
+    "Common Goldeneye"
+   ]
+  ],
+  "fill-20": [
+   [
+    "lotduc",
+    "Long-tailed Duck"
+   ],
+   [
+    "rebmer",
+    "Red-breasted Merganser"
+   ],
+   [
+    "comgal1",
+    "Common Gallinule"
+   ],
+   [
+    "horgre",
+    "Horned Grebe"
+   ]
+  ],
+  "fill-21": [
+   [
+    "rengre",
+    "Red-necked Grebe"
+   ],
+   [
+    "comloo",
+    "Common Loon"
+   ],
+   [
+    "retloo",
+    "Red-throated Loon"
+   ],
+   [
+    "snogoo",
+    "Snow Goose"
+   ]
+  ],
+  "fill-22": [
+   [
+    "gwfgoo",
+    "Greater White-fronted Goose"
+   ],
+   [
+    "cacgoo1",
+    "Cackling Goose"
+   ],
+   [
+    "mutswa",
+    "Mute Swan"
+   ],
+   [
+    "tunswa",
+    "Tundra Swan"
+   ]
+  ],
+  "fill-23": [
+   [
+    "gbbgul",
+    "Great Black-backed Gull"
+   ],
+   [
+    "laugul",
+    "Laughing Gull"
+   ],
+   [
+    "bongul",
+    "Bonaparte's Gull"
+   ],
+   [
+    "icegul",
+    "Iceland Gull"
+   ]
+  ],
+  "fill-24": [
+   [
+    "lbbgul",
+    "Lesser Black-backed Gull"
+   ],
+   [
+    "glagul",
+    "Glaucous Gull"
+   ],
+   [
+    "comter",
+    "Common Tern"
+   ],
+   [
+    "caster1",
+    "Caspian Tern"
+   ]
+  ],
+  "fill-25": [
+   [
+    "blkvul",
+    "Black Vulture"
+   ],
+   [
+    "yebcuc",
+    "Yellow-billed Cuckoo"
+   ],
+   [
+    "bkbcuc",
+    "Black-billed Cuckoo"
+   ],
+   [
+    "easwpw1",
+    "Eastern Whip-poor-will"
+   ]
+  ],
+  "fill-26": [
+   [
+    "sancra",
+    "Sandhill Crane"
+   ],
+   [
+    "greyel",
+    "Greater Yellowlegs"
+   ],
+   [
+    "amebit",
+    "American Bittern"
+   ],
+   [
+    "yecnih",
+    "Yellow-crowned Night Heron"
+   ]
+  ],
+  "fill-27": [
+   [
+    "snoegr",
+    "Snowy Egret"
+   ],
+   [
+    "libher",
+    "Little Blue Heron"
+   ],
+   [
+    "gloibi",
+    "Glossy Ibis"
+   ],
+   [
+    "norhar2",
+    "Northern Harrier"
+   ]
+  ],
+  "fill-28": [
+   [
+    "amegos",
+    "American Goshawk"
+   ],
+   [
+    "brwhaw",
+    "Broad-winged Hawk"
+   ],
+   [
+    "reshaw",
+    "Red-shouldered Hawk"
+   ],
+   [
+    "rolhaw",
+    "Rough-legged Hawk"
+   ]
+  ],
+  "fill-29": [
+   [
+    "miskit",
+    "Mississippi Kite"
+   ],
+   [
+    "goleag",
+    "Golden Eagle"
+   ],
+   [
+    "nswowl",
+    "Northern Saw-whet Owl"
+   ],
+   [
+    "loeowl",
+    "Long-eared Owl"
+   ]
+  ],
+  "fill-30": [
+   [
+    "snoowl1",
+    "Snowy Owl"
+   ],
+   [
+    "brnowl",
+    "American Barn Owl"
+   ],
+   [
+    "pilwoo",
+    "Pileated Woodpecker"
+   ],
+   [
+    "perfal",
+    "Peregrine Falcon"
+   ]
+  ],
+  "fill-31": [
+   [
+    "fiscro",
+    "Fish Crow"
+   ],
+   [
+    "comrav",
+    "Common Raven"
+   ]
+  ]
+ }
+}
