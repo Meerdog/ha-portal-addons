@@ -73,6 +73,11 @@ On the separate share port (8098), and nothing else:
   temperature sensors and the Art Matrix alert.
 - `tv_wiki_pages` — how many recently changed wiki pages the Wiki screen shows (default 3; 0 hides it).
   Needs the wiki token.
+- `scenes_feed` — let pages read the Art Matrix frame's live scenes (default on). See Live scenes.
+- `scenes_bridge` — where the Art Matrix Bridge answers inside Home Assistant (default
+  `http://c19af449-art-matrix-bridge:8099`).
+- `scenes_frame_token` — only if the Bridge has a `frame_token`: the same value. Hidden in the log.
+- `scenes_station` — the Orange Line station for train times (default `Stony Brook`).
 
 ## Share links
 
@@ -226,7 +231,21 @@ address, gets 403. It only reads; nothing on the TV can change Home Assistant or
 Installing the app on the TV is separate: turn on Developer Mode on the TV, then send
 `TangoTV.wgt` from your PC with Apps2Samsung.
 
-## Safety
+## Live scenes
+
+Pages on the portal can show the Art Matrix frame's live data by fetching `/data/scenes/all.json`
+(weather, ships, birds and trains together) or one part of it (`weather.json`, `ships.json`,
+`birds.json`, `trains.json`), and the pictures `/data/scenes/weather/map.png`,
+`/data/scenes/birds/map.png`, `card.png`, `lineup.png`, the Bird gallery list `/data/scenes/birds/gallery.json` and its pictures `/data/scenes/birds/gallery/<code>.png`.
+They're the same answers the frame gets from the Art Matrix Bridge, so a page and the frame
+always agree.
+
+The portal asks the Bridge itself, over Home Assistant's internal network; pages never see a
+Home Assistant token or the Bridge's frame token. It only answers on the home network (anything
+through the Cloudflare tunnel gets 403, and the page says it only works at home), only reads,
+and passes on nothing but that list. Answers are reused for 10 seconds, so many open pages
+don't add load on the Bridge. Share links can't use `/data/`.
+
 
 Every page is served with a security policy that runs it in a sealed-off origin and only
 lets it load from the portal and from outside sites it declares in `report-sites`.

@@ -1,7 +1,7 @@
 name: Home Portal
-version: "0.9.0"
+version: "0.10.0"
 slug: home_portal
-description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts, keeps a BookStack wiki in step with the repo, and feeds the Frame TV app.
+description: Serves pages Claude publishes to your GitHub content repo, plus share links and public pages, with usage counts and spike alerts, keeps a BookStack wiki in step with the repo, and feeds the Frame TV app and live Art Matrix scenes to pages.
 url: https://github.com/Meerdog/ha-portal-addons
 arch:
   - amd64
@@ -49,6 +49,10 @@ options:
   tv_mbta_api_key: ""
   tv_home_entities: ""
   tv_wiki_pages: 3
+  scenes_feed: true
+  scenes_bridge: http://c19af449-art-matrix-bridge:8099
+  scenes_frame_token: ""
+  scenes_station: Stony Brook
 schema:
   github_repo: str
   github_token: password
@@ -76,3 +80,7 @@ schema:
   tv_mbta_api_key: password?
   tv_home_entities: str?
   tv_wiki_pages: int(0,10)
+  scenes_feed: bool
+  scenes_bridge: str?
+  scenes_frame_token: password?
+  scenes_station: str?

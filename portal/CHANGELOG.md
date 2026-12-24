@@ -87,3 +87,13 @@
   Assistant (now playing with its cover, Orange Line departures, weather and forecast, house
   tiles, recent wiki pages) and `/tv/` serves the app for a browser. Home network only; requests
   through the tunnel get 403. Read-only. New options `tv_*`; see TV feed in the docs.
+
+## 0.10.0
+- **Live scenes for pages**: pages can read the Art Matrix frame's live weather, harbor ships,
+  birds and Orange Line trains from `/data/scenes/` (`all.json`, `weather.json`, `ships.json`,
+  `birds.json`, `trains.json`, the radar and bird pictures, and the Bird gallery's list and
+  pictures). The portal asks the Art Matrix
+  Bridge over Home Assistant's own network, so no token ever reaches a browser. Home network
+  only, like the TV feed: requests through the tunnel get 403. Read-only, a fixed list of
+  answers, cached for 10 seconds. New options `scenes_*`; see Live scenes in the docs.
+

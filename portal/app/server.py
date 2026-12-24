@@ -12,6 +12,7 @@ serves:
     /api/pages            JSON list of pages (portal only, not readable by pages)
     /api/store/<slug>/<key>  a page's saved data (GET / PUT), kept in /data/pagestore (store.py)
     /api/health           sync state
+    /data/scenes/...      live Art Matrix scenes for pages, home network only (scenes.py)
     /hook                 GitHub push webhook (optional; needs webhook_secret)
 
 A second listener (share_port, 8098) is for the public share host, which sits outside
@@ -58,6 +59,7 @@ import links as links_mod  # noqa: E402
 import store as store_mod  # noqa: E402
 import wiki as wiki_mod  # noqa: E402
 import tvfeed as tvfeed_mod  # noqa: E402
+import scenes as scenes_mod  # noqa: E402
 
 mimetypes.add_type('text/javascript', '.mjs')
 mimetypes.add_type('application/geo+json', '.geojson')
@@ -106,10 +108,15 @@ def load_settings():
         'tv_mbta_api_key': (env('tv_mbta_api_key', '') or '').strip(),
         'tv_home_entities': env('tv_home_entities', '') or '',
         'tv_wiki_pages': int(env('tv_wiki_pages', 3) or 0),
+        'scenes_feed': str(env('scenes_feed', True)).lower() not in ('false', '0', 'no'),
+        'scenes_bridge': (env('scenes_bridge', 'http://c19af449-art-matrix-bridge:8099') or '').strip(),
+        'scenes_frame_token': (env('scenes_frame_token', '') or '').strip(),
+        'scenes_station': (env('scenes_station', 'Stony Brook') or '').strip(),
     }
 
 
-SECRET_KEYS = ('token', 'webhook_secret', 'wiki_token_id', 'wiki_token_secret', 'tv_mbta_api_key')
+SECRET_KEYS = ('token', 'webhook_secret', 'wiki_token_id', 'wiki_token_secret', 'tv_mbta_api_key',
+               'scenes_frame_token')
 
 
 S = load_settings()
@@ -127,6 +134,7 @@ os.makedirs(S['data_dir'], exist_ok=True)
 U = usage_mod.Usage(S['data_dir'], S, log)
 LINKS = links_mod.Links(S['data_dir'], pc)
 TV = tvfeed_mod.TVFeed(S, log, wiki_mod.BookStack)
+SCENES = scenes_mod.Scenes(S, log)
 TV_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tv')
 STORE = store_mod.PageStore(S['data_dir'], log)
 
@@ -497,6 +505,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.store_get(path)
         if path.startswith('/api/tv/') or path == '/tv' or path.startswith('/tv/'):
             return self.tv_get(path)
+        if path.startswith('/data/scenes/'):
+            return self.scenes_get(path)
         m = re.match(r'^/(p|r)/([^/]+)(/.*)?$', path)
         if m:
             kind, key, rest = m.group(1), m.group(2), m.group(3)
@@ -551,6 +561,20 @@ class Handler(BaseHTTPRequestHandler):
             body = f.read()
         return self.send(200, body, mimetypes.guess_type(name)[0] or 'application/octet-stream',
                          {'Cache-Control': 'no-cache'})
+
+    def scenes_get(self, path):
+        """Live Art Matrix scenes for pages. Home network only: never through the tunnel."""
+        cors = {'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store'}
+        if not S['scenes_feed']:
+            return self.send(404, json.dumps({'ok': False, 'status': 'Live scenes are turned off in the '
+                                              'Home Portal settings'}), 'application/json', cors)
+        if not tvfeed_mod.lan_only(self.headers, self.client_address[0]):
+            return self.send(403, json.dumps({'ok': False, 'status': 'Live scenes only work on the home network',
+                                              'away': True}), 'application/json', cors)
+        code, body, ctype, keep = SCENES.get(path[len('/data/scenes/'):])
+        if keep:
+            cors['Cache-Control'] = f'max-age={keep}'
+        return self.send(code, body, ctype, cors)
 
     def count(self, kind, key, title):
         if S['count_usage'] and self.command == 'GET':
